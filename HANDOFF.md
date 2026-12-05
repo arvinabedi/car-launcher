@@ -1,0 +1,107 @@
+# Handoff: Dash and the car head unit
+
+You're taking over from a Claude session on a Windows PC. You're now on the user's Mac, in the car, with the
+head unit reachable over ADB. Read this, then `README.md`, then the code. Keep replies short; the user prefers
+results over narration.
+
+## The setup
+
+- **Head unit:** a cheap, generic "basic" Android head unit. The vendor UI is bad, and maps take about 2 minutes
+  to open and then stutter. It has its own Bluetooth app that music plays through; that app shows the song and
+  artist but never the cover. The model, chipset, real Android version and screen size are **not known yet**.
+  Find them first (see "First steps").
+- **Phone:** Android. Android Auto runs on the phone.
+- **Mac:** has Homebrew, `android-platform-tools` (adb) and `scrcpy`. The head unit and the Mac are on the same
+  WiFi.
+
+## Ground rules from the user
+
+- **No flashing**, no custom ROM, no factory/MCU settings.
+- **Debloat only with `pm disable-user --user 0 <pkg>`**, which `pm enable <pkg>` reverses. Show the list and
+  get a yes before disabling. Never disable the vendor's Bluetooth app, radio, reverse camera, CAN/MCU/canbus
+  services, SystemUI, settings, or the stock launcher until Dash is set as home and working.
+- **The look:** classy over flashy. The user picked the calm "v3 classic" design over a showier one. The app must
+  stay light and lagless: plain Android views, no AndroidX or Compose, nothing redrawn every frame.
+- **Ask first** before anything paid (e.g. buying Headunit Reloaded).
+- **Don't build a demo music-player app** for screenshots; the user turned that down.
+- **Git:** this repo is the user's personal private repo `arvinabedi/car-launcher`. Commit to `main` and push
+  once a change works on the unit. Never push it anywhere company-related.
+
+## What exists: Dash (this repo)
+
+A home-screen app (`app.dash.home`), about 360 KB, designed at 1280×720 and scaled to the screen with
+`s = min(w/1280, h/720)`.
+
+- **Home:** date, a big thin clock with a seconds line, GPS speed in km/h with a 0–180 bar ("—" until GPS has a
+  fix), and a sky background that follows the time of day (night, dawn, day, dusk). The sky is drawn once into a
+  cached bitmap.
+- **Android Auto card:** opens Open Headunit (`com.andrerinas.headunitrevived`), else Headunit Reloaded
+  (`gb.xxy.hr`, trial `gb.xxy.trial`). Hold it to pick another app.
+- **Now-playing card:** title, artist, cover, progress, prev/play/next. It reads Android media sessions through a
+  notification listener (`MediaListener`, shown as "Dash music info"). When the playing app sends no cover, it
+  looks one up online by artist and title: Deezer first, then iTunes. Tapping the card opens the app that's
+  playing.
+- **Dock:** Maps, Music, Bluetooth, Phone, Apps, Settings. Hold Maps, Music, Bluetooth or Phone to choose their
+  app. Bluetooth falls back to the installed app whose name looks like Bluetooth or "BT". Hold Settings to open
+  the home-app chooser.
+- **Code:** `Theme.kt` (palette, fonts, sky, small view helpers), `HomeUi.kt` (layout and ticking),
+  `Apps.kt` (slots, launching, app list), `Media.kt` (media sessions and cover lookup), `Speed.kt` (GPS),
+  `AppDrawer.kt` (app grid and chooser), `MainActivity.kt`.
+- **Design reference:** the Claude Design canvas https://claude.ai/artifact/5DEMwhX7roFDckGvqjPJJy. Board
+  "MainV3" is what was built; "Main" is v1.
+- **Tested only on a 1280×720 emulator** on the Windows PC. It has never run on the real unit.
+
+## First steps in the car
+
+```sh
+adb connect <unit-ip>:5555        # wireless debugging / ADB over network must be on in the unit's developer options
+adb shell getprop ro.product.model; adb shell getprop ro.board.platform
+adb shell getprop ro.build.version.release; adb shell getprop ro.build.version.sdk   # cheap units often fake the version; trust sdk
+adb shell wm size; adb shell wm density
+adb shell cat /proc/meminfo | head -3; adb shell nproc
+adb shell pm list packages | grep -iE 'bt|bluetooth|music|link|carplay|autokit|easyconn|launcher|canbus'
+```
+
+Install and set up Dash. The APK is on the repo's v1.0 release (`gh release download v1.0`):
+
+```sh
+adb install -r app-release.apk
+adb shell cmd package set-home-activity app.dash.home/.MainActivity     # or press Home and pick Dash → Always
+adb shell cmd notification allow_listener app.dash.home/app.dash.home.MediaListener
+adb shell pm grant app.dash.home android.permission.ACCESS_FINE_LOCATION
+```
+
+Then check the result with `scrcpy` or `adb exec-out screencap -p > shot.png`. Look at it at the unit's real
+resolution, not 1280×720.
+
+## Open work, in the user's order of interest
+
+1. **Song and cover from the Bluetooth app.** Play music over Bluetooth, then run `adb shell dumpsys media_session`.
+   - If the Bluetooth app has a session with the title in its metadata, Dash works as built. Confirm that the cover
+     appears; the lookup needs internet, e.g. a phone hotspot.
+   - If it has none, check `adb shell dumpsys notification --noredact` for a notification from that app that
+     carries the song. If there is one, read it in `MediaListener.onNotificationPosted` and feed it into
+     `MediaHub` as a fallback. Without a session the prev/play/next buttons can't control it; say so.
+2. **Android Auto.** Open Headunit failed for the user over both USB and WiFi, reason unknown.
+   - Get its log: Settings → Advanced → Debug → Verbose, reproduce, then Export.
+   - On the phone, Android Auto 17.4+ needs Android Auto's developer settings (tap the version 10 times) →
+     "Start head unit server" for wireless.
+   - Check whether the unit already ships a phone-link app (ZLink, TLink, Carlink, AutoKit, EasyConnection); some
+     do wired Android Auto.
+   - Headunit Reloaded is the paid alternative; ask before buying it.
+   - Once one works, make sure Dash's Android Auto card opens it.
+3. **Slow, janky maps.** Measure before changing anything: `dumpsys meminfo`, `top -n 1`, free storage, and what
+   runs at boot. Then propose a debloat list for the user to approve. Animation scales can go down
+   (`settings put global window_animation_scale 0.5`, same for `transition_animation_scale` and
+   `animator_duration_scale`). A lighter maps app is an option if the unit is simply too weak.
+4. **Dash on the real screen:** fix anything that looks off at the unit's resolution and density.
+
+## Building on the Mac
+
+You need JDK 17 and the Android SDK, with `local.properties` containing `sdk.dir=...`. Then run
+`./gradlew assembleRelease`.
+
+The release signing key (`app/dash.jks` plus `keystore.properties`) is **only on the Windows PC**, not in git.
+Without it, builds are signed with the debug key and can't install over the v1.0 APK. Run
+`adb uninstall app.dash.home` first; this loses the chosen apps. If the user wants Mac builds to update the
+installed app, ask them to copy those two files over from the PC.
