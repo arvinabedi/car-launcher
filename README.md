@@ -1,0 +1,36 @@
+# Dash
+
+A light home screen for a cheap Android car head unit (1280×720): big clock, GPS speed, Android Auto,
+what's playing with its cover, and a dock for Maps, Music, Bluetooth, Phone, Apps and Settings.
+Plain Android views, no libraries, about 360 KB.
+
+## Install from a Mac
+
+```sh
+brew install android-platform-tools
+adb connect <head-unit-ip>:5555
+adb install -r app-release.apk
+```
+
+The APK is on the Releases page. Then on the unit:
+
+1. Press Home, pick **Dash**, then **Always**.
+2. Tap the music card and allow **Dash** under Notification access (song, artist, cover).
+3. Allow location (speed).
+4. Hold Maps, Music, Bluetooth or Phone to choose the app it opens. Hold Settings for the home-app chooser.
+
+Covers the Bluetooth app doesn't pass on are looked up online (Deezer, then Apple) from the song name.
+
+## Build
+
+Needs JDK 17 and the Android SDK (`local.properties` with `sdk.dir=...`).
+
+```sh
+./gradlew assembleRelease
+```
+
+The signing key is not in git. With `app/dash.jks` and `keystore.properties` in place, builds are signed
+with it and update the installed app; without them they use the debug key, so uninstall Dash before
+installing such a build over the released one.
+
+Fonts: Barlow, under the SIL Open Font License (`FONT-LICENSE-OFL.txt`).

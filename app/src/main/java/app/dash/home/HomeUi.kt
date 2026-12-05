@@ -1,0 +1,334 @@
+package app.dash.home
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Outline
+import android.graphics.drawable.ColorDrawable
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewOutlineProvider
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * The v3 home screen, built in code from the design's 1280x720 measurements.
+ * Every size is scaled to the real screen, so it fits a 1024x600 unit as well as a wide 1920x720 one.
+ */
+class HomeUi(private val ctx: Context, width: Int, height: Int, private val actions: Actions) {
+
+    interface Actions {
+        fun openSlot(slot: Slot)
+        fun chooseFor(slot: Slot)
+        fun openDrawer()
+        fun openSettings()
+        fun openHomeSettings()
+        fun openMusicAccess()
+    }
+
+    val scale = min(width / 1280f, height / 720f)
+    private fun u(v: Int): Int = if (v == 0) 0 else max(1, (v * scale).roundToInt())
+    private fun px(v: Int): Float = v * scale
+
+    private val match = ViewGroup.LayoutParams.MATCH_PARENT
+    private val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+    private fun ll(w: Int, h: Int, weight: Float = 0f) = LinearLayout.LayoutParams(w, h, weight)
+    private fun gap(w: Int, h: Int, weight: Float = 0f) = View(ctx).apply { layoutParams = ll(w, h, weight) }
+    private fun row() = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; isBaselineAligned = false }
+    private fun column() = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+    private fun text(size: Int, color: Int, face: android.graphics.Typeface, spacing: Float = 0f, tabular: Boolean = false) =
+        ctx.label(px(size), color, face, spacing, tabular)
+
+    val root = FrameLayout(ctx)
+    val hills = SceneView(ctx)
+
+    private val date = text(16, Palette.MUTED, Fonts.semi, 0.28f)
+    private val time = text(248, Palette.INK, Fonts.thin, -0.04f, tabular = true)
+    private val ampm = text(26, Palette.MUTED, Fonts.semi, 0.12f)
+    private val secBar = BarView(ctx, Palette.HAIR, Palette.ACCENT)
+    private val secs = text(15, Palette.MUTED, Fonts.semi, 0.06f, tabular = true)
+    private val speed = text(96, Palette.INK, Fonts.extraLight, -0.03f, tabular = true)
+    private val speedBar = BarView(ctx, Palette.HAIR, Palette.ACCENT)
+
+    private val art = ImageView(ctx)
+    private val artIcon = ctx.tintedIcon(R.drawable.ic_music, Palette.MUTED)
+    private val npTitle = text(26, Palette.INK, Fonts.medium)
+    private val npArtist = text(17, Palette.MUTED, Fonts.regular)
+    private val npBar = BarView(ctx, Palette.HAIR, Palette.ACCENT)
+    private lateinit var playButton: FrameLayout
+    private lateinit var playIcon: ImageView
+
+    private val dateFormat = SimpleDateFormat("EEEE  d MMMM", Locale.getDefault())
+    private var lastClockKey = -1
+    private var current: NowPlaying? = null
+    private var shownArt: Bitmap? = null
+    private var playing: Boolean? = null
+
+    init {
+        root.addView(hills, FrameLayout.LayoutParams(match, match))
+        val content = column().apply { setPadding(u(48), u(40), u(48), u(16)) }
+        root.addView(content, FrameLayout.LayoutParams(match, match))
+
+        val main = row()
+        content.addView(main, ll(match, 0, 1f))
+        content.addView(gap(match, u(28)))
+        content.addView(buildDock(), ll(match, u(92)))
+
+        main.addView(buildLeft(), ll(0, match, 1f))
+        main.addView(gap(u(48), match))
+        main.addView(buildRight(), ll(u(500), match))
+    }
+
+    // Left: date, clock, seconds line, speed.
+    private fun buildLeft(): View {
+        val col = column()
+        col.addView(date, ll(match, wrap))
+
+        val clockRow = row()
+        val clockInsets = time.digitInsets()
+        clockRow.addView(time, ll(wrap, wrap).apply { topMargin = -clockInsets[0]; bottomMargin = -clockInsets[1] })
+        clockRow.addView(ampm, ll(wrap, wrap).apply { leftMargin = u(12); topMargin = u(8) })
+        ampm.visibility = View.GONE
+        col.addView(clockRow, ll(wrap, wrap).apply { topMargin = u(22) })
+
+        val secRow = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        secRow.addView(secBar, ll(0, u(1), 1f))
+        secs.gravity = Gravity.END
+        secRow.addView(secs, ll(u(30), wrap).apply { leftMargin = u(14) })
+        col.addView(secRow, ll(match, wrap).apply { topMargin = u(30) })
+
+        col.addView(gap(match, 0, 1f))
+
+        val speedCol = column()
+        val speedRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL } // baseline aligned
+        speedRow.addView(speed, ll(wrap, wrap))
+        speedRow.addView(text(18, Palette.MUTED, Fonts.semi, 0.18f).apply { text = "KM/H" }, ll(wrap, wrap).apply { leftMargin = u(12) })
+        speed.text = "—"
+        val speedInsets = speed.digitInsets()
+        speedCol.addView(speedRow, ll(wrap, wrap).apply { topMargin = -speedInsets[0]; bottomMargin = -speedInsets[1] })
+        speedCol.addView(speedBar, ll(match, u(2)).apply { topMargin = u(20) })
+        val scaleRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf("0", "60", "120", "180").forEachIndexed { i, mark ->
+            if (i > 0) scaleRow.addView(gap(0, 1, 1f))
+            scaleRow.addView(text(14, Palette.MUTED, Fonts.semi, 0.08f, tabular = true).apply { text = mark }, ll(wrap, wrap))
+        }
+        speedCol.addView(scaleRow, ll(match, wrap).apply { topMargin = u(10) })
+        col.addView(speedCol, ll(u(360), wrap))
+        return col
+    }
+
+    // Right: Android Auto card and now playing.
+    private fun buildRight(): View {
+        val col = column()
+        col.addView(buildAutoCard(), ll(match, 0, 1f))
+        col.addView(gap(match, u(20)))
+        col.addView(buildNowPlaying(), ll(match, u(200)))
+        return col
+    }
+
+    private fun buildAutoCard(): View {
+        val card = column().apply {
+            background = roundRect(Palette.CARD, px(28), Palette.BORDER, u(1))
+            foreground = ripple(roundRect(Palette.WHITE, px(28)))
+            setPadding(u(32), u(30), u(32), u(30))
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Open Android Auto. Hold to choose the app."
+            setOnClickListener { actions.openSlot(Slot.AUTO) }
+            setOnLongClickListener { actions.chooseFor(Slot.AUTO); true }
+        }
+        val ring = FrameLayout(ctx).apply { background = oval(0, Palette.ACCENT, u(1)) }
+        ring.addView(ctx.tintedIcon(R.drawable.ic_car, Palette.ACCENT), FrameLayout.LayoutParams(u(30), u(30), Gravity.CENTER))
+        card.addView(ring, ll(u(60), u(60)))
+        card.addView(gap(match, 0, 1f))
+
+        val bottom = row().apply { gravity = Gravity.BOTTOM }
+        val words = column()
+        words.addView(text(50, Palette.INK, Fonts.light, -0.01f).apply { text = "Android Auto" }, ll(wrap, wrap))
+        words.addView(text(18, Palette.MUTED, Fonts.regular).apply {
+            text = "Plug in your phone, or it joins over Wi‑Fi"
+            setSingleLine(false)
+            maxLines = 2
+            setLineSpacing(0f, 1.2f)
+        }, ll(wrap, wrap).apply { topMargin = u(10) })
+        bottom.addView(words, ll(0, wrap, 1f))
+        val go = FrameLayout(ctx).apply { background = oval(Palette.ACCENT) }
+        go.addView(ctx.tintedIcon(R.drawable.ic_arrow, Palette.DARK), FrameLayout.LayoutParams(u(26), u(26), Gravity.CENTER))
+        bottom.addView(go, ll(u(64), u(64)).apply { leftMargin = u(20) })
+        card.addView(bottom, ll(match, wrap))
+        return card
+    }
+
+    private fun buildNowPlaying(): View {
+        val card = row().apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundRect(Palette.CARD, px(28), Palette.BORDER, u(1))
+            setPadding(u(23), u(23), u(23), u(23))
+        }
+
+        val radius = px(16)
+        val artBox = FrameLayout(ctx).apply {
+            background = roundRect(Palette.ART_BG, radius)
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) = outline.setRoundRect(0, 0, view.width, view.height, radius)
+            }
+            clipToOutline = true
+            foreground = ripple(roundRect(Palette.WHITE, radius))
+            isClickable = true
+            contentDescription = "Open what's playing. Hold to choose the music app."
+            setOnClickListener { openPlaying() }
+            setOnLongClickListener { actions.chooseFor(Slot.MUSIC); true }
+        }
+        artBox.addView(artIcon, FrameLayout.LayoutParams(u(48), u(48), Gravity.CENTER))
+        art.scaleType = ImageView.ScaleType.CENTER_CROP
+        art.visibility = View.GONE
+        art.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        artBox.addView(art, FrameLayout.LayoutParams(match, match))
+        card.addView(artBox, ll(u(152), u(152)))
+
+        val info = column().apply {
+            isClickable = true
+            setOnClickListener { if (!MediaHub.access) actions.openMusicAccess() else openPlaying() }
+        }
+        info.addView(text(14, Palette.ACCENT, Fonts.semi, 0.22f).apply { text = "NOW PLAYING" }, ll(wrap, wrap))
+        info.addView(npTitle, ll(match, wrap).apply { topMargin = u(8) })
+        info.addView(npArtist, ll(match, wrap).apply { topMargin = u(2) })
+        info.addView(gap(match, 0, 1f))
+        info.addView(npBar, ll(match, u(2)))
+
+        val controls = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        controls.addView(roundButton(R.drawable.ic_prev, 48, 0, Palette.INK, "Previous track") { MediaHub.previous() }, ll(u(48), u(48)))
+        playButton = roundButton(R.drawable.ic_play, 52, Palette.INK, Palette.DARK, "Play") { MediaHub.playPause() }
+        playIcon = playButton.getChildAt(0) as ImageView
+        controls.addView(playButton, ll(u(52), u(52)).apply { leftMargin = u(14) })
+        controls.addView(roundButton(R.drawable.ic_next, 48, 0, Palette.INK, "Next track") { MediaHub.next() }, ll(u(48), u(48)).apply { leftMargin = u(14) })
+        info.addView(controls, ll(wrap, wrap).apply { topMargin = u(14) })
+
+        card.addView(info, ll(0, match, 1f).apply { leftMargin = u(24) })
+        return card
+    }
+
+    /** The app that is playing (often the Bluetooth app), else the Music button's app. */
+    private fun openPlaying() {
+        if (!MediaHub.openPlayingApp(ctx)) actions.openSlot(Slot.MUSIC)
+    }
+
+    private fun roundButton(icon: Int, size: Int, fill: Int, iconColor: Int, label: String, onTap: () -> Unit): FrameLayout =
+        FrameLayout(ctx).apply {
+            background = oval(fill)
+            foreground = ripple(oval(Palette.WHITE))
+            isClickable = true
+            contentDescription = label
+            setOnClickListener { onTap() }
+            val iconSize = if (size >= 52) 20 else 22
+            addView(ctx.tintedIcon(icon, iconColor), FrameLayout.LayoutParams(u(iconSize), u(iconSize), Gravity.CENTER))
+        }
+
+    // Bottom: six buttons split by hairlines. Holding Maps, Music, Bluetooth or Phone picks its app.
+    private fun buildDock(): View {
+        val dock = column()
+        dock.addView(View(ctx).apply { setBackgroundColor(Palette.DOCK_LINE) }, ll(match, u(1)))
+        val items = row()
+        val specs = listOf(
+            DockItem("Maps", R.drawable.ic_nav, { actions.openSlot(Slot.MAPS) }, { actions.chooseFor(Slot.MAPS) }),
+            DockItem("Music", R.drawable.ic_music, { actions.openSlot(Slot.MUSIC) }, { actions.chooseFor(Slot.MUSIC) }),
+            DockItem("Bluetooth", R.drawable.ic_bluetooth, { actions.openSlot(Slot.BLUETOOTH) }, { actions.chooseFor(Slot.BLUETOOTH) }),
+            DockItem("Phone", R.drawable.ic_phone, { actions.openSlot(Slot.PHONE) }, { actions.chooseFor(Slot.PHONE) }),
+            DockItem("Apps", R.drawable.ic_apps, { actions.openDrawer() }, null),
+            DockItem("Settings", R.drawable.ic_sliders, { actions.openSettings() }, { actions.openHomeSettings() })
+        )
+        specs.forEachIndexed { i, spec ->
+            if (i > 0) items.addView(View(ctx).apply { setBackgroundColor(Palette.DOCK_SEP) }, ll(u(1), match))
+            val button = row().apply {
+                gravity = Gravity.CENTER
+                foreground = ripple(ColorDrawable(Palette.WHITE))
+                isClickable = true
+                contentDescription = spec.label
+                setOnClickListener { spec.onTap() }
+                spec.onHold?.let { hold -> setOnLongClickListener { hold(); true } }
+            }
+            button.addView(ctx.tintedIcon(spec.icon, Palette.INK), ll(u(24), u(24)))
+            button.addView(text(16, Palette.INK, Fonts.semi, 0.18f).apply { text = spec.label.uppercase(Locale.ROOT) }, ll(wrap, wrap).apply { leftMargin = u(14) })
+            items.addView(button, ll(0, match, 1f))
+        }
+        dock.addView(items, ll(match, 0, 1f))
+        return dock
+    }
+
+    private class DockItem(val label: String, val icon: Int, val onTap: () -> Unit, val onHold: (() -> Unit)?)
+
+    /** Called once a second. Layout only changes once a minute, when the clock text does. */
+    fun tick(now: Calendar, use24h: Boolean) {
+        val hour = now.get(Calendar.HOUR_OF_DAY)
+        val minute = now.get(Calendar.MINUTE)
+        val key = hour * 60 + minute + if (use24h) 0 else 10_000
+        if (key != lastClockKey) {
+            lastClockKey = key
+            val shownHour = if (use24h) String.format(Locale.ROOT, "%02d", hour) else (if (hour % 12 == 0) 12 else hour % 12).toString()
+            time.text = String.format(Locale.ROOT, "%s:%02d", shownHour, minute)
+            if (use24h) {
+                ampm.visibility = View.GONE
+            } else {
+                ampm.visibility = View.VISIBLE
+                ampm.text = if (hour < 12) "AM" else "PM"
+            }
+            date.text = dateFormat.format(now.time).uppercase(Locale.getDefault())
+            hills.scene = Scenes.forHour(hour)
+        }
+        val second = now.get(Calendar.SECOND)
+        secs.text = String.format(Locale.ROOT, "%02d", second)
+        secBar.fraction = second / 60f
+        npBar.fraction = current?.progress() ?: 0f
+    }
+
+    fun setSpeed(kmh: Int?) {
+        speed.setIfChanged(kmh?.toString() ?: "—")
+        speedBar.fraction = (kmh ?: 0) / 180f
+    }
+
+    fun setNowPlaying(np: NowPlaying?, access: Boolean, lookedUp: Bitmap?) {
+        current = np
+        when {
+            !access -> {
+                npTitle.setIfChanged("Music info is off")
+                npArtist.setIfChanged("Tap here to allow it")
+            }
+            np == null || np.title.isBlank() -> {
+                npTitle.setIfChanged("Nothing playing")
+                npArtist.setIfChanged("Start music on your phone or the radio")
+            }
+            else -> {
+                npTitle.setIfChanged(np.title)
+                npArtist.setIfChanged(np.artist)
+            }
+        }
+        val bitmap = np?.art ?: lookedUp
+        if (bitmap !== shownArt) {
+            shownArt = bitmap
+            if (bitmap != null) {
+                art.setImageBitmap(bitmap)
+                art.visibility = View.VISIBLE
+                artIcon.visibility = View.GONE
+            } else {
+                art.setImageDrawable(null)
+                art.visibility = View.GONE
+                artIcon.visibility = View.VISIBLE
+            }
+        }
+        val isPlaying = np?.playing == true
+        if (isPlaying != playing) {
+            playing = isPlaying
+            playIcon.setImageResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
+            playButton.contentDescription = if (isPlaying) "Pause" else "Play"
+        }
+        npBar.fraction = np?.progress() ?: 0f
+    }
+}
