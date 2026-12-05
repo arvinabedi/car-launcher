@@ -26,7 +26,7 @@ it from there, and the card takes the cover's colour, with a soft light in the c
 The sky follows the real sunrise and sunset where you are, with tonight's moon, a dimmer screen at night and the
 odd shooting star. The date line shows the weather (Open-Meteo, when online), the line above the speed shows
 heading and trip, and tapping the speed opens a full-screen drive view. Hold the speed to set a speed alert
-(50 to 140 km/h): above it the speed turns amber. When the unit starts, or wakes after a minute or more off, the
+(120 km/h at first; 50 to 140 or off): above it the speed turns amber. When the unit starts, or wakes after a minute or more off, the
 screen fades up from dark and the clock, cards and dock rise into place.
 
 ## Build

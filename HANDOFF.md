@@ -49,7 +49,8 @@ A home-screen app (`app.dash.home`), about 360 KB, designed at 1280×720 and sca
   8 km/h. Neither has been tried with a real GPS: the emulator always reports bearing 0.
 - **Drive view:** tap the speed. Huge speed over a dimmed sky, heading and trip under it, clock in the corner.
   Tap anywhere, Back or Home to leave.
-- **Speed alert:** hold the speed. A small panel offers OFF, 50, 80, 100, 120, 140 (prefs key `speed_limit`).
+- **Speed alert:** on at 120 km/h by default (the user's choice). Hold the speed to change it: OFF, 50, 80, 100,
+  120, 140 (prefs key `speed_limit`).
   The limit shows as an amber tick on both speed bars; above it the speed and bars turn amber. It turns back
   only below the limit, so a speed sitting on it doesn't flicker. Back or Home close the panel.
 - **Start-up moment** (`HomeUi.intro`, triggered in `MainActivity`): the screen fades up from dark, then the

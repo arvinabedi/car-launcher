@@ -99,7 +99,7 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
     private val rnd = Random()
     private var nextShot = 0L
     private var glowOn = false
-    private var limit = ctx.dashPrefs().getInt("speed_limit", 0) // km/h; 0 = no alert
+    private var limit = ctx.dashPrefs().getInt("speed_limit", 120) // km/h, 120 until changed; 0 = no alert
     private var kmh: Int? = null
     private var over = false
     private var alertLevel = 0f
