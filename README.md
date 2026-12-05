@@ -19,7 +19,9 @@ The APK is on the Releases page. Then on the unit:
 3. Allow location (speed).
 4. Hold Maps, Music, Bluetooth or Phone to choose the app it opens. Hold Settings for the home-app chooser.
 
-Covers the Bluetooth app doesn't pass on are looked up online (Deezer, then Apple) from the song name.
+Swipe the music card left or right to skip tracks. Covers the Bluetooth app doesn't pass on are looked up online
+(Deezer, then Apple) from the song name; if the Bluetooth app shows the song only in its notification, Dash reads
+it from there. At night the home screen dims slightly.
 
 ## Build
 

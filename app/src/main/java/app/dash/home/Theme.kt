@@ -16,11 +16,16 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.text.TextUtils
+import android.annotation.SuppressLint
 import android.util.TypedValue
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
 import java.util.Random
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -37,6 +42,50 @@ object Palette {
     val DOCK_SEP = 0x14FFFFFF
     val DRAWER_BG = 0xF5060708.toInt()
     val WHITE = 0xFFFFFFFF.toInt()
+    val NIGHT_DIM = 0x38000000 // laid over the home screen at night, so white text doesn't glare
+}
+
+/** A row that turns a sideways swipe into [onSwipe] (true when swiped left, for the next track); taps still reach its children. */
+class SwipeRow(context: Context, private val minDistance: Float, private val onSwipe: (next: Boolean) -> Unit) : LinearLayout(context) {
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop * 2
+    private var downX = 0f
+    private var downY = 0f
+    private var swiping = false
+
+    init {
+        orientation = HORIZONTAL
+        isBaselineAligned = false
+    }
+
+    private fun track(e: MotionEvent) {
+        val dx = abs(e.x - downX)
+        if (!swiping && dx > slop && dx > abs(e.y - downY) * 1.5f) {
+            swiping = true
+            parent?.requestDisallowInterceptTouchEvent(true)
+        }
+    }
+
+    override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { downX = e.x; downY = e.y; swiping = false }
+            MotionEvent.ACTION_MOVE -> track(e)
+        }
+        return swiping
+    }
+
+    @SuppressLint("ClickableViewAccessibility") // the buttons inside stay the accessible way to skip
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { downX = e.x; downY = e.y; swiping = false }
+            MotionEvent.ACTION_MOVE -> track(e)
+            MotionEvent.ACTION_UP -> {
+                if (swiping && abs(e.x - downX) >= minDistance) onSwipe(e.x < downX)
+                swiping = false
+            }
+            MotionEvent.ACTION_CANCEL -> swiping = false
+        }
+        return true
+    }
 }
 
 object Fonts {

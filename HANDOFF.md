@@ -34,13 +34,19 @@ A home-screen app (`app.dash.home`), about 360 KB, designed at 1280×720 and sca
 
 - **Home:** date, a big thin clock with a seconds line, GPS speed in km/h with a 0–180 bar ("—" until GPS has a
   fix), and a sky background that follows the time of day (night, dawn, day, dusk). The sky is drawn once into a
-  cached bitmap.
+  cached bitmap. At night (20:00–04:59) a 22 % dark layer sits over the whole home screen so white text doesn't
+  glare (`Palette.NIGHT_DIM`).
 - **Android Auto card:** opens Open Headunit (`com.andrerinas.headunitrevived`), else Headunit Reloaded
   (`gb.xxy.hr`, trial `gb.xxy.trial`). Hold it to pick another app.
 - **Now-playing card:** title, artist, cover, progress, prev/play/next. It reads Android media sessions through a
   notification listener (`MediaListener`, shown as "Dash music info"). When the playing app sends no cover, it
   looks one up online by artist and title: Deezer first, then iTunes. Tapping the card opens the app that's
-  playing.
+  playing. Swiping the card left or right skips to the next or previous track. The prev/play/next circles sit in
+  64×76 touch areas so they're easy to hit while driving.
+- **Bluetooth fallback:** if no media session has a song, Dash reads it from a notification posted by the
+  Bluetooth button's app (or any app that marks its notification as playback): the title is taken as the song
+  and the text as the artist. Lines like "Connected to …" or the app's own name are skipped
+  (`MediaHub.songFrom`). In this mode the buttons send media keys, as a steering wheel would.
 - **Dock:** Maps, Music, Bluetooth, Phone, Apps, Settings. Hold Maps, Music, Bluetooth or Phone to choose their
   app. Bluetooth falls back to the installed app whose name looks like Bluetooth or "BT". Hold Settings to open
   the home-app chooser.
@@ -62,7 +68,7 @@ adb shell cat /proc/meminfo | head -3; adb shell nproc
 adb shell pm list packages | grep -iE 'bt|bluetooth|music|link|carplay|autokit|easyconn|launcher|canbus'
 ```
 
-Install and set up Dash. The APK is on the repo's v1.0 release (`gh release download v1.0`):
+Install and set up Dash. The APK is on the repo's latest release (`gh release download --repo arvinabedi/car-launcher`):
 
 ```sh
 adb install -r app-release.apk
@@ -76,12 +82,17 @@ resolution, not 1280×720.
 
 ## Open work, in the user's order of interest
 
-1. **Song and cover from the Bluetooth app.** Play music over Bluetooth, then run `adb shell dumpsys media_session`.
-   - If the Bluetooth app has a session with the title in its metadata, Dash works as built. Confirm that the cover
+1. **Song and cover from the Bluetooth app.** Both paths are built; find out which one the unit uses. Play music
+   over Bluetooth, then run `adb shell dumpsys media_session` and
+   `adb shell dumpsys notification --noredact | grep -E 'NotificationRecord|android.title|android.text'`.
+   - If the Bluetooth app has a media session with the title in its metadata, Dash uses that. Check the cover
      appears; the lookup needs internet, e.g. a phone hotspot.
-   - If it has none, check `adb shell dumpsys notification --noredact` for a notification from that app that
-     carries the song. If there is one, read it in `MediaListener.onNotificationPosted` and feed it into
-     `MediaHub` as a fallback. Without a session the prev/play/next buttons can't control it; say so.
+   - If it has no session but a notification with the song, Dash uses the notification. Check that title and
+     artist land the right way round, and that prev/play/next (media keys) reach the Bluetooth app. If the
+     notification is laid out differently (e.g. the app's name as title and "Artist - Song" as text), adjust
+     `MediaHub.songFrom`.
+   - If Dash finds the wrong app, hold the Bluetooth button and choose the right one; the fallback follows it.
+   - Tested only on the emulator, with test notifications posted by the shell.
 2. **Android Auto.** Open Headunit failed for the user over both USB and WiFi, reason unknown.
    - Get its log: Settings → Advanced → Debug → Verbose, reproduce, then Export.
    - On the phone, Android Auto 17.4+ needs Android Auto's developer settings (tap the version 10 times) →
@@ -102,6 +113,6 @@ You need JDK 17 and the Android SDK, with `local.properties` containing `sdk.dir
 `./gradlew assembleRelease`.
 
 The release signing key (`app/dash.jks` plus `keystore.properties`) is **only on the Windows PC**, not in git.
-Without it, builds are signed with the debug key and can't install over the v1.0 APK. Run
+Without it, builds are signed with the debug key and can't install over the released APK. Run
 `adb uninstall app.dash.home` first; this loses the chosen apps. If the user wants Mac builds to update the
 installed app, ask them to copy those two files over from the PC.

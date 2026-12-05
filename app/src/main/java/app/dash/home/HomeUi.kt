@@ -49,6 +49,7 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
 
     val root = FrameLayout(ctx)
     val hills = SceneView(ctx)
+    private val nightDim = View(ctx).apply { setBackgroundColor(Palette.NIGHT_DIM); visibility = View.GONE }
 
     private val date = text(16, Palette.MUTED, Fonts.semi, 0.28f)
     private val time = text(248, Palette.INK, Fonts.thin, -0.04f, tabular = true)
@@ -85,6 +86,8 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         main.addView(buildLeft(), ll(0, match, 1f))
         main.addView(gap(u(48), match))
         main.addView(buildRight(), ll(u(500), match))
+
+        root.addView(nightDim, FrameLayout.LayoutParams(match, match)) // on top; touches pass through it
     }
 
     // Left: date, clock, seconds line, speed.
@@ -167,8 +170,9 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         return card
     }
 
+    // Swipe the card sideways to skip a track.
     private fun buildNowPlaying(): View {
-        val card = row().apply {
+        val card = SwipeRow(ctx, px(56)) { next -> skip(next) }.apply {
             gravity = Gravity.CENTER_VERTICAL
             background = roundRect(Palette.CARD, px(28), Palette.BORDER, u(1))
             setPadding(u(23), u(23), u(23), u(23))
@@ -204,16 +208,31 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         info.addView(gap(match, 0, 1f))
         info.addView(npBar, ll(match, u(2)))
 
+        // Each button sits in a 64x76 touch area (the circles stay where the design puts them); the column
+        // reaches 12 into the card's bottom padding to make room.
         val controls = row().apply { gravity = Gravity.CENTER_VERTICAL }
-        controls.addView(roundButton(R.drawable.ic_prev, 48, 0, Palette.INK, "Previous track") { MediaHub.previous() }, ll(u(48), u(48)))
+        controls.addView(roundButton(R.drawable.ic_prev, 48, 0, Palette.INK, "Previous track") { skip(next = false) }, ll(u(64), u(76)).apply { leftMargin = -u(8) })
         playButton = roundButton(R.drawable.ic_play, 52, Palette.INK, Palette.DARK, "Play") { MediaHub.playPause() }
-        playIcon = playButton.getChildAt(0) as ImageView
-        controls.addView(playButton, ll(u(52), u(52)).apply { leftMargin = u(14) })
-        controls.addView(roundButton(R.drawable.ic_next, 48, 0, Palette.INK, "Next track") { MediaHub.next() }, ll(u(48), u(48)).apply { leftMargin = u(14) })
-        info.addView(controls, ll(wrap, wrap).apply { topMargin = u(14) })
+        playIcon = (playButton.getChildAt(0) as ViewGroup).getChildAt(0) as ImageView
+        controls.addView(playButton, ll(u(64), u(76)))
+        controls.addView(roundButton(R.drawable.ic_next, 48, 0, Palette.INK, "Next track") { skip(next = true) }, ll(u(64), u(76)))
+        info.addView(controls, ll(wrap, wrap).apply { topMargin = u(2) })
 
-        card.addView(info, ll(0, match, 1f).apply { leftMargin = u(24) })
+        card.addView(info, ll(0, match, 1f).apply { leftMargin = u(24); bottomMargin = -u(12); gravity = Gravity.TOP })
         return card
+    }
+
+    /** Next or previous track; the song name slides the way the finger went. */
+    private fun skip(next: Boolean) {
+        if (next) MediaHub.next() else MediaHub.previous()
+        val d = px(28) * if (next) -1 else 1
+        for (v in arrayOf(npTitle, npArtist)) {
+            v.animate().cancel()
+            v.animate().translationX(d).alpha(0f).setDuration(110).withEndAction {
+                v.translationX = -d
+                v.animate().translationX(0f).alpha(1f).setDuration(220).start()
+            }.start()
+        }
     }
 
     /** The app that is playing (often the Bluetooth app), else the Music button's app. */
@@ -221,16 +240,22 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         if (!MediaHub.openPlayingApp(ctx)) actions.openSlot(Slot.MUSIC)
     }
 
-    private fun roundButton(icon: Int, size: Int, fill: Int, iconColor: Int, label: String, onTap: () -> Unit): FrameLayout =
-        FrameLayout(ctx).apply {
+    /** A circle [size] across, centred in a larger touch area; the circle shows the press. */
+    private fun roundButton(icon: Int, size: Int, fill: Int, iconColor: Int, label: String, onTap: () -> Unit): FrameLayout {
+        val face = FrameLayout(ctx).apply {
             background = oval(fill)
             foreground = ripple(oval(Palette.WHITE))
-            isClickable = true
-            contentDescription = label
-            setOnClickListener { onTap() }
+            isDuplicateParentStateEnabled = true
             val iconSize = if (size >= 52) 20 else 22
             addView(ctx.tintedIcon(icon, iconColor), FrameLayout.LayoutParams(u(iconSize), u(iconSize), Gravity.CENTER))
         }
+        return FrameLayout(ctx).apply {
+            isClickable = true
+            contentDescription = label
+            setOnClickListener { onTap() }
+            addView(face, FrameLayout.LayoutParams(u(size), u(size), Gravity.CENTER))
+        }
+    }
 
     // Bottom: six buttons split by hairlines. Holding Maps, Music, Bluetooth or Phone picks its app.
     private fun buildDock(): View {
@@ -281,7 +306,9 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
                 ampm.text = if (hour < 12) "AM" else "PM"
             }
             date.text = dateFormat.format(now.time).uppercase(Locale.getDefault())
-            hills.scene = Scenes.forHour(hour)
+            val scene = Scenes.forHour(hour)
+            hills.scene = scene
+            nightDim.visibility = if (scene === Scenes.night) View.VISIBLE else View.GONE
         }
         val second = now.get(Calendar.SECOND)
         secs.text = String.format(Locale.ROOT, "%02d", second)

@@ -67,8 +67,14 @@ object Apps {
             .setComponent(ComponentName(best.activityInfo.packageName, best.activityInfo.name))
     }
 
+    /** The package of the Bluetooth button's app: the one chosen by holding the button, else the one found by name. */
+    fun bluetoothPackage(context: Context): String? =
+        prefs(context).getString(Slot.BLUETOOTH.key, null)?.let { ComponentName.unflattenFromString(it) }?.packageName
+            ?: findBluetoothApp(context)?.component?.packageName
+
     fun assign(context: Context, slot: Slot, component: ComponentName) {
         prefs(context).edit().putString(slot.key, component.flattenToString()).apply()
+        if (slot == Slot.BLUETOOTH) MediaHub.songSourceChanged()
     }
 
     fun launch(context: Context, component: ComponentName): Boolean =

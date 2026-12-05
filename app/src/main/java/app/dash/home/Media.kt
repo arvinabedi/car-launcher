@@ -1,10 +1,13 @@
 package app.dash.home
 
 import android.app.ActivityOptions
+import android.app.Notification
+import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
@@ -15,6 +18,8 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
+import android.view.KeyEvent
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -42,15 +47,32 @@ class NowPlaying(
     }
 }
 
-/** Android needs this service to exist (and be allowed under Notification access) before an app may read what's playing. */
+/**
+ * Android needs this service to exist (and be allowed under Notification access) before an app may read what's playing.
+ * It also passes on notifications, for Bluetooth apps that show the song only there.
+ */
 class MediaListener : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         MediaHub.refresh(this)
+        MediaHub.songSourceChanged()
+        MediaHub.onNotifications(this, try { activeNotifications } catch (e: Exception) { null })
     }
+
+    override fun onListenerDisconnected() {
+        super.onListenerDisconnected()
+        MediaHub.onNotifications(this, null)
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification) = MediaHub.onNotificationPosted(this, sbn)
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification) = MediaHub.onNotificationRemoved(sbn)
 }
 
-/** Follows whichever app is playing (the Bluetooth app, a music player, the radio) through Android's media sessions. */
+/**
+ * Follows whichever app is playing (the Bluetooth app, a music player, the radio) through Android's media sessions.
+ * When no app shares a song that way, it falls back to the song the Bluetooth app shows in its notification.
+ */
 object MediaHub {
     var access = false
         private set
@@ -63,6 +85,14 @@ object MediaHub {
     private var controller: MediaController? = null
     private var watching = false
     private val main = Handler(Looper.getMainLooper())
+
+    /** A song read from a notification: shown only while no media session has one. */
+    private class NoteSong(val key: String, val pkg: String, val title: String, val artist: String, val open: PendingIntent?, val posted: Long)
+    private var note: NoteSong? = null
+    private var usingNote = false
+    private var sourceKnown = false
+    private var sourcePkg: String? = null
+    private var sourceLabel: String? = null
 
     private val callback = object : MediaController.Callback() {
         override fun onMetadataChanged(metadata: MediaMetadata?) = publish()
@@ -111,22 +141,29 @@ object MediaHub {
     private fun drop() {
         controller?.unregisterCallback(callback)
         controller = null
+        note = null
+        usingNote = false
         now = null
         ArtLookup.clear()
         onChange?.invoke()
     }
 
     private fun publish() {
-        val c = controller
-        val md = c?.metadata
-        if (c == null || md == null) {
-            now = null
-            ArtLookup.clear()
-            onChange?.invoke()
-            return
-        }
+        val session = fromSession()
+        val n = note
+        val np = session ?: n?.let { NowPlaying(it.title, it.artist, null, true, 0L, 0L, 0L, 1f) }
+        usingNote = session == null && n != null
+        now = np
+        if (np != null && np.art == null) ArtLookup.request(np.artist, np.title) else ArtLookup.clear()
+        onChange?.invoke()
+    }
+
+    private fun fromSession(): NowPlaying? {
+        val c = controller ?: return null
+        val md = c.metadata ?: return null
         val title = md.getString(MediaMetadata.METADATA_KEY_TITLE)
             ?: md.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE) ?: ""
+        if (title.isBlank()) return null
         val artist = md.getString(MediaMetadata.METADATA_KEY_ARTIST)
             ?: md.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
             ?: md.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE) ?: ""
@@ -134,7 +171,7 @@ object MediaHub {
             ?: md.getBitmap(MediaMetadata.METADATA_KEY_ART)
             ?: md.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
         val state = c.playbackState
-        now = NowPlaying(
+        return NowPlaying(
             title = title,
             artist = artist,
             art = art,
@@ -144,44 +181,127 @@ object MediaHub {
             updatedAt = state?.lastPositionUpdateTime ?: 0L,
             speed = state?.playbackSpeed ?: 1f,
         )
-        if (art == null && title.isNotBlank()) ArtLookup.request(artist, title) else ArtLookup.clear()
-        onChange?.invoke()
+    }
+
+    /** Every notification showing now, when the listener connects; null when it disconnects. */
+    fun onNotifications(context: Context, list: Array<StatusBarNotification>?) {
+        if (appContext == null) appContext = context.applicationContext
+        note = list?.mapNotNull { songFrom(it) }?.maxByOrNull { it.posted }
+        publish()
+    }
+
+    fun onNotificationPosted(context: Context, sbn: StatusBarNotification) {
+        if (appContext == null) appContext = context.applicationContext
+        val song = songFrom(sbn)
+        if (song == null && note?.key != sbn.key) return
+        note = song
+        publish()
+    }
+
+    fun onNotificationRemoved(sbn: StatusBarNotification) {
+        if (note?.key != sbn.key) return
+        note = null
+        publish()
+    }
+
+    /** The Bluetooth button's app changed: look it up again on the next notification. */
+    fun songSourceChanged() {
+        sourceKnown = false
+    }
+
+    /**
+     * A song in a notification from the Bluetooth app (or any app that marks it as playback).
+     * Its title is the song and its text the artist; the app's own status lines ("Connected to …") are skipped.
+     */
+    private fun songFrom(sbn: StatusBarNotification): NoteSong? {
+        val ctx = appContext ?: return null
+        val n = sbn.notification ?: return null
+        val extras = n.extras ?: return null
+        if (sbn.packageName == ctx.packageName || n.category == Notification.CATEGORY_CALL) return null
+        if (extras.containsKey(Notification.EXTRA_MEDIA_SESSION)) return null // its media session already covers it
+        if (!sourceKnown) {
+            sourceKnown = true
+            sourcePkg = Apps.bluetoothPackage(ctx)
+            sourceLabel = sourcePkg?.let { appLabel(ctx, it) }
+        }
+        val label = when {
+            sbn.packageName == sourcePkg -> sourceLabel
+            n.category == Notification.CATEGORY_TRANSPORT -> appLabel(ctx, sbn.packageName)
+            else -> return null
+        }
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val artist = (extras.getCharSequence(Notification.EXTRA_TEXT) ?: extras.getCharSequence(Notification.EXTRA_SUB_TEXT))
+            ?.toString()?.trim().orEmpty()
+        if (title.isEmpty() || title.equals(label, ignoreCase = true)) return null
+        if (CONNECTION.containsMatchIn(title) || CONNECTION.containsMatchIn(artist)) return null
+        return NoteSong(sbn.key, sbn.packageName, title, artist, n.contentIntent, sbn.postTime)
+    }
+
+    private val CONNECTION = Regex("\\b(dis)?connect(ed|ing)?\\b|\\bpaired\\b", RegexOption.IGNORE_CASE)
+
+    private fun appLabel(ctx: Context, pkg: String): String? = try {
+        val pm = ctx.packageManager
+        pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+    } catch (e: Exception) {
+        null
     }
 
     /** Opens the app behind what's playing (the Bluetooth app, the radio, a player). False when nothing is playing. */
     fun openPlayingApp(context: Context): Boolean {
-        val c = controller ?: return false
-        try {
-            c.sessionActivity?.let {
-                if (Build.VERSION.SDK_INT >= 34) {
-                    // Android 14+ only lets the player's screen open if we say so; we're in front, so we may.
-                    val options = ActivityOptions.makeBasic()
-                        .setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
-                        .toBundle()
-                    it.send(context, 0, null, null, null, null, options)
-                } else {
-                    it.send()
-                }
-                return true
-            }
-        } catch (e: Exception) {
-            // fall through to the app's own launch intent
+        val n = note
+        if (usingNote && n != null) {
+            if (n.open != null && send(context, n.open)) return true
+            return launchPackage(context, n.pkg)
         }
-        val launch = context.packageManager.getLaunchIntentForPackage(c.packageName) ?: return false
+        val c = controller ?: return false
+        c.sessionActivity?.let { if (send(context, it)) return true }
+        return launchPackage(context, c.packageName)
+    }
+
+    private fun send(context: Context, intent: PendingIntent): Boolean = try {
+        if (Build.VERSION.SDK_INT >= 34) {
+            // Android 14+ only lets the player's screen open if we say so; we're in front, so we may.
+            val options = ActivityOptions.makeBasic()
+                .setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+                .toBundle()
+            intent.send(context, 0, null, null, null, null, options)
+        } else {
+            intent.send()
+        }
+        true
+    } catch (e: Exception) {
+        false
+    }
+
+    private fun launchPackage(context: Context, pkg: String): Boolean {
+        val launch = context.packageManager.getLaunchIntentForPackage(pkg) ?: return false
         return Apps.start(context, launch)
     }
 
+    /** With a media session, ask it; without one, send the media keys a steering wheel would, which the playing app may take. */
+    private fun sessionControls(): MediaController.TransportControls? = if (usingNote) null else controller?.transportControls
+
     fun playPause() {
-        val c = controller ?: return
-        if (c.playbackState?.state == PlaybackState.STATE_PLAYING) c.transportControls.pause() else c.transportControls.play()
+        val controls = sessionControls()
+        when {
+            controls == null -> mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+            controller?.playbackState?.state == PlaybackState.STATE_PLAYING -> controls.pause()
+            else -> controls.play()
+        }
     }
 
     fun next() {
-        controller?.transportControls?.skipToNext()
+        sessionControls()?.skipToNext() ?: mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
     }
 
     fun previous() {
-        controller?.transportControls?.skipToPrevious()
+        sessionControls()?.skipToPrevious() ?: mediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+    }
+
+    private fun mediaKey(code: Int) {
+        val audio = appContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
     }
 }
 
