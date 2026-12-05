@@ -10,7 +10,6 @@ import android.net.Uri
 
 /** The buttons whose app can be chosen by holding them. */
 enum class Slot(val key: String, val title: String) {
-    AUTO("slot_auto", "Android Auto"),
     MAPS("slot_maps", "Maps"),
     MUSIC("slot_music", "Music"),
     BLUETOOTH("slot_bluetooth", "Bluetooth"),
@@ -20,9 +19,6 @@ enum class Slot(val key: String, val title: String) {
 class AppEntry(val label: String, val component: ComponentName, val icon: Bitmap)
 
 object Apps {
-    // Open Headunit (formerly Headunit Revived), then Headunit Reloaded and its trial.
-    private val AUTO_PACKAGES = listOf("com.andrerinas.headunitrevived", "gb.xxy.hr", "gb.xxy.trial")
-
     private fun prefs(context: Context) = context.getSharedPreferences("dash", Context.MODE_PRIVATE)
 
     /** Opens the slot's chosen app, else a sensible default. False when nothing could open: ask the user to choose. */
@@ -30,7 +26,6 @@ object Apps {
         val saved = prefs(context).getString(slot.key, null)?.let { ComponentName.unflattenFromString(it) }
         if (saved != null && launch(context, saved)) return true
         val fallback: Intent? = when (slot) {
-            Slot.AUTO -> AUTO_PACKAGES.firstNotNullOfOrNull { context.packageManager.getLaunchIntentForPackage(it) }
             Slot.MAPS -> Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?z=15"))
             Slot.MUSIC -> Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MUSIC)
             Slot.BLUETOOTH -> findBluetoothApp(context)
@@ -39,13 +34,19 @@ object Apps {
         return fallback != null && start(context, fallback)
     }
 
+    private val BT_LABEL = Regex("(^|[^a-z])bt([^a-z]|$)", RegexOption.IGNORE_CASE)
+    private val BT_PACKAGE = Regex("(^|[._])(bt|bluetooth|a2dp|avrcp)[a-z0-9]*([._]|$)", RegexOption.IGNORE_CASE)
+
+    /** An app that looks like the head unit's Bluetooth app, by its package or its name. */
+    fun looksBluetooth(pkg: String, label: String?): Boolean =
+        BT_PACKAGE.containsMatchIn(pkg) || label != null && (label.contains("bluetooth", ignoreCase = true) || BT_LABEL.containsMatchIn(label))
+
     /**
      * Head units ship their own Bluetooth app under different names, so look for one by name:
      * "Bluetooth" in the app's name beats "bluetooth" in its package, which beats a name like "BT Music".
      */
     private fun findBluetoothApp(context: Context): Intent? {
         val pm = context.packageManager
-        val bt = Regex("(^|[^a-z])bt([^a-z]|$)", RegexOption.IGNORE_CASE)
         @Suppress("DEPRECATION")
         val best = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
             .map { info ->
@@ -54,7 +55,7 @@ object Apps {
                 val score = when {
                     label.contains("bluetooth", ignoreCase = true) -> 3
                     pkg.contains("bluetooth", ignoreCase = true) -> 2
-                    bt.containsMatchIn(label) -> 1
+                    BT_LABEL.containsMatchIn(label) -> 1
                     else -> 0
                 }
                 score to info

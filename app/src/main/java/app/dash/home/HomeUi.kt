@@ -6,6 +6,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Outline
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -14,6 +15,7 @@ import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -36,6 +38,7 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         fun openSettings()
         fun openHomeSettings()
         fun openMusicAccess()
+        fun openAppInfo()
     }
 
     val scale = min(width / 1280f, height / 720f)
@@ -77,8 +80,20 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
     private val art = ImageView(ctx)
     private val artIcon = ctx.tintedIcon(R.drawable.ic_music, Palette.MUTED)
     private val npLabel = text(14, Palette.ACCENT, Fonts.semi, 0.22f)
-    private val npTitle = text(26, Palette.INK, Fonts.medium)
-    private val npArtist = text(17, Palette.MUTED, Fonts.regular)
+    private val npTitle = text(34, Palette.INK, Fonts.medium, -0.005f)
+    private val npArtist = text(20, Palette.ON_ART, Fonts.regular)
+    private val placeholder = FrameLayout(ctx)
+    private val artScrim = View(ctx).apply {
+        // Clear over the top of the cover, darkening under the song so white text reads on any cover.
+        background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0x00000000, 0x00000000, 0x4D000000, 0xC7000000.toInt(), 0xF2000000.toInt()))
+    }
+    private val check = FrameLayout(ctx)
+    private val checkText = text(16, Palette.INK, Fonts.regular).apply {
+        setSingleLine(false)
+        maxLines = Int.MAX_VALUE
+        ellipsize = null
+        setLineSpacing(0f, 1.25f)
+    }
     private val npBar = BarView(ctx, Palette.HAIR, Palette.ACCENT)
     private lateinit var playButton: FrameLayout
     private lateinit var playIcon: ImageView
@@ -131,6 +146,8 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         root.addView(drive, FrameLayout.LayoutParams(match, match))
         buildPicker()
         root.addView(picker, FrameLayout.LayoutParams(match, match))
+        buildCheck()
+        root.addView(check, FrameLayout.LayoutParams(match, match))
         root.addView(nightDim, FrameLayout.LayoutParams(match, match)) // touches pass through it
         root.addView(curtain, FrameLayout.LayoutParams(match, match))
         applyLimit()
@@ -185,108 +202,74 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         return col
     }
 
-    // Right: Android Auto card and now playing.
+    // Right: what's playing, on a card that fills the side.
     private fun buildRight(): View {
-        val col = column()
-        col.addView(buildAutoCard(), ll(match, 0, 1f))
-        col.addView(gap(match, u(20)))
-        col.addView(buildNowPlaying(), ll(match, u(200)))
-        // The cover's light: a wide, soft oval centred on the cover (23 + 76 in from the card's left edge, half
-        // the card's 200 down). It sits behind both cards, so it shows mostly beside and between them.
+        val card = buildNowPlaying()
+        // The cover's light: a wide, soft oval behind the card reaching about 150 past each edge, in the colours of
+        // the cover's matching parts, so the cover seems to light the sky around it.
         val frame = FrameLayout(ctx).apply { clipChildren = false }
-        val rx = u(300)
-        val ry = u(170)
-        frame.addView(glow, FrameLayout.LayoutParams(2 * rx, 2 * ry, Gravity.BOTTOM or Gravity.START).apply {
-            leftMargin = u(99) - rx
-            bottomMargin = u(100) - ry
-        })
-        frame.addView(col, FrameLayout.LayoutParams(match, match))
+        val spill = u(150)
+        frame.addView(glow, FrameLayout.LayoutParams(match, match).apply { setMargins(-spill, -spill, -spill, -spill) })
+        frame.addView(card, FrameLayout.LayoutParams(match, match))
         return frame
     }
 
-    private fun buildAutoCard(): View {
-        val card = column().apply {
-            background = roundRect(Palette.CARD, px(28), Palette.BORDER, u(1))
-            foreground = ripple(roundRect(Palette.WHITE, px(28)))
-            setPadding(u(32), u(30), u(32), u(30))
-            isClickable = true
-            isFocusable = true
-            contentDescription = "Open Android Auto. Hold to choose the app."
-            setOnClickListener { actions.openSlot(Slot.AUTO) }
-            setOnLongClickListener { actions.chooseFor(Slot.AUTO); true }
-        }
-        val ring = FrameLayout(ctx).apply { background = oval(0, Palette.ACCENT, u(1)) }
-        ring.addView(ctx.tintedIcon(R.drawable.ic_car, Palette.ACCENT), FrameLayout.LayoutParams(u(30), u(30), Gravity.CENTER))
-        card.addView(ring, ll(u(60), u(60)))
-        card.addView(gap(match, 0, 1f))
-
-        val bottom = row().apply { gravity = Gravity.BOTTOM }
-        val words = column()
-        words.addView(text(50, Palette.INK, Fonts.light, -0.01f).apply { text = "Android Auto" }, ll(wrap, wrap))
-        words.addView(text(18, Palette.MUTED, Fonts.regular).apply {
-            text = "Plug in your phone, or it joins over Wi‑Fi"
-            setSingleLine(false)
-            maxLines = 2
-            setLineSpacing(0f, 1.2f)
-        }, ll(wrap, wrap).apply { topMargin = u(10) })
-        bottom.addView(words, ll(0, wrap, 1f))
-        val go = FrameLayout(ctx).apply { background = oval(Palette.ACCENT) }
-        go.addView(ctx.tintedIcon(R.drawable.ic_arrow, Palette.DARK), FrameLayout.LayoutParams(u(26), u(26), Gravity.CENTER))
-        bottom.addView(go, ll(u(64), u(64)).apply { leftMargin = u(20) })
-        card.addView(bottom, ll(match, wrap))
-        return card
-    }
-
-    // Swipe the card sideways to skip a track.
+    // The cover across the whole card, the song over a dark fade at its foot. Tap to open the playing app, swipe
+    // sideways to skip, hold to see what Dash can read of the music (the check screen).
     private fun buildNowPlaying(): View {
+        val radius = px(28)
         val card = SwipeRow(ctx, px(56)) { next -> skip(next) }.apply {
-            gravity = Gravity.CENTER_VERTICAL
-            background = roundRect(Palette.CARD, px(28), Palette.BORDER, u(1))
-            setPadding(u(23), u(23), u(23), u(23))
-        }
-
-        val radius = px(16)
-        val artBox = FrameLayout(ctx).apply {
-            background = roundRect(Palette.ART_BG, radius)
+            background = roundRect(Palette.CARD, radius)
+            foreground = roundRect(0, radius, Palette.BORDER, u(1))
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) = outline.setRoundRect(0, 0, view.width, view.height, radius)
             }
             clipToOutline = true
-            foreground = ripple(roundRect(Palette.WHITE, radius))
-            isClickable = true
-            contentDescription = "Open what's playing. Hold to choose the music app."
-            setOnClickListener { openPlaying() }
-            setOnLongClickListener { actions.chooseFor(Slot.MUSIC); true }
         }
-        artBox.addView(artIcon, FrameLayout.LayoutParams(u(48), u(48), Gravity.CENTER))
+        val stage = FrameLayout(ctx).apply {
+            isClickable = true
+            foreground = ripple(roundRect(Palette.WHITE, radius))
+            contentDescription = "What's playing. Tap to open it, hold to see what Dash can read."
+            setOnClickListener { if (!MediaHub.access && MediaHub.now == null) actions.openMusicAccess() else openPlaying() }
+            setOnLongClickListener { showCheck(true); true }
+        }
+        card.addView(stage, ll(0, match, 1f))
+
         art.scaleType = ImageView.ScaleType.CENTER_CROP
         art.visibility = View.GONE
         art.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        artBox.addView(art, FrameLayout.LayoutParams(match, match))
-        card.addView(artBox, ll(u(152), u(152)))
+        stage.addView(art, FrameLayout.LayoutParams(match, match))
+        artScrim.visibility = View.GONE
+        stage.addView(artScrim, FrameLayout.LayoutParams(match, match))
 
-        val info = column().apply {
-            isClickable = true
-            setOnClickListener { if (!MediaHub.access) actions.openMusicAccess() else openPlaying() }
-        }
+        val col = column()
+        col.addView(gap(match, 0, 1f))
+        // Without a cover: a thin ring with a note, in the middle of the space the cover would fill.
+        placeholder.background = oval(0, Palette.HAIR, u(1))
+        placeholder.addView(artIcon, FrameLayout.LayoutParams(u(52), u(52), Gravity.CENTER))
+        col.addView(placeholder, ll(u(168), u(168)).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        col.addView(gap(match, 0, 1f))
+
+        val info = column().apply { setPadding(u(32), 0, u(32), u(10)) }
         npLabel.text = "NOW PLAYING"
         info.addView(npLabel, ll(wrap, wrap))
-        info.addView(npTitle, ll(match, wrap).apply { topMargin = u(8) })
-        info.addView(npArtist, ll(match, wrap).apply { topMargin = u(2) })
-        info.addView(gap(match, 0, 1f))
-        info.addView(npBar, ll(match, u(2)))
-
-        // Each button sits in a 64x76 touch area (the circles stay where the design puts them); the column
-        // reaches 12 into the card's bottom padding to make room.
+        npTitle.setSingleLine(false)
+        npTitle.maxLines = 2
+        npTitle.setLineSpacing(0f, 1.05f)
+        for (t in arrayOf(npTitle, npArtist)) t.setShadowLayer(px(10), 0f, px(1), 0x59000000)
+        info.addView(npTitle, ll(match, wrap).apply { topMargin = u(12) })
+        info.addView(npArtist, ll(match, wrap).apply { topMargin = u(6) })
+        info.addView(npBar, ll(match, u(2)).apply { topMargin = u(24) })
+        // Each button sits in a 76x84 touch area; the row starts 12 left so the first circle lines up with the text.
         val controls = row().apply { gravity = Gravity.CENTER_VERTICAL }
-        controls.addView(roundButton(R.drawable.ic_prev, 48, 0, Palette.INK, "Previous track") { skip(next = false) }, ll(u(64), u(76)).apply { leftMargin = -u(8) })
-        playButton = roundButton(R.drawable.ic_play, 52, Palette.INK, Palette.DARK, "Play") { MediaHub.playPause() }
+        controls.addView(roundButton(R.drawable.ic_prev, 56, 0, Palette.INK, "Previous track") { skip(next = false) }, ll(u(76), u(84)).apply { leftMargin = -u(10) })
+        playButton = roundButton(R.drawable.ic_play, 64, Palette.INK, Palette.DARK, "Play") { MediaHub.playPause() }
         playIcon = (playButton.getChildAt(0) as ViewGroup).getChildAt(0) as ImageView
-        controls.addView(playButton, ll(u(64), u(76)))
-        controls.addView(roundButton(R.drawable.ic_next, 48, 0, Palette.INK, "Next track") { skip(next = true) }, ll(u(64), u(76)))
-        info.addView(controls, ll(wrap, wrap).apply { topMargin = u(2) })
-
-        card.addView(info, ll(0, match, 1f).apply { leftMargin = u(24); bottomMargin = -u(12); gravity = Gravity.TOP })
+        controls.addView(playButton, ll(u(76), u(84)))
+        controls.addView(roundButton(R.drawable.ic_next, 56, 0, Palette.INK, "Next track") { skip(next = true) }, ll(u(76), u(84)))
+        info.addView(controls, ll(wrap, wrap).apply { topMargin = u(8) })
+        col.addView(info, ll(match, wrap))
+        stage.addView(col, FrameLayout.LayoutParams(match, match))
         return card
     }
 
@@ -314,7 +297,7 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
             background = oval(fill)
             foreground = ripple(oval(Palette.WHITE))
             isDuplicateParentStateEnabled = true
-            val iconSize = if (size >= 52) 20 else 22
+            val iconSize = (size * if (fill != 0) 0.36f else 0.42f).roundToInt()
             addView(ctx.tintedIcon(icon, iconColor), FrameLayout.LayoutParams(u(iconSize), u(iconSize), Gravity.CENTER))
         }
         return FrameLayout(ctx).apply {
@@ -392,8 +375,12 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         }.start()
     }
 
-    /** Back or Home close the speed alert picker, then the drive view. True when something closed. */
+    /** Back or Home close the check screen or the speed alert picker, then the drive view. True when something closed. */
     fun closeOverlay(): Boolean {
+        if (check.visibility == View.VISIBLE) {
+            showCheck(false)
+            return true
+        }
         if (picker.visibility == View.VISIBLE) {
             showPicker(false)
             return true
@@ -401,6 +388,59 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         if (drive.visibility != View.VISIBLE) return false
         showDrive(false)
         return true
+    }
+
+    // The check screen: everything Dash can see of the music and the unit, to photograph when the song doesn't show.
+    private fun buildCheck() {
+        check.visibility = View.GONE
+        check.setBackgroundColor(Palette.PICKER_SCRIM)
+        check.isClickable = true
+        check.setOnClickListener { showCheck(false) }
+        val panel = column().apply {
+            background = roundRect(Palette.PANEL or 0xFF000000.toInt(), px(24), Palette.BORDER, u(1)) // solid: it gets photographed
+            setPadding(u(32), u(24), u(32), u(22))
+            isClickable = true
+        }
+        panel.addView(text(14, Palette.MUTED, Fonts.semi, 0.22f).apply { text = "WHAT DASH SEES" }, ll(wrap, wrap))
+        panel.addView(text(20, Palette.INK, Fonts.regular).apply { text = "Take a photo of this and send it. Scroll for more." }, ll(wrap, wrap).apply { topMargin = u(8) })
+        val scroll = ScrollView(ctx).apply { isVerticalScrollBarEnabled = true }
+        scroll.addView(checkText, FrameLayout.LayoutParams(match, wrap))
+        panel.addView(scroll, ll(match, 0, 1f).apply { topMargin = u(16) })
+        val buttons = row()
+        listOf<Pair<String, () -> Unit>>(
+            "ALLOW MUSIC INFO" to { actions.openMusicAccess() },
+            "APP INFO" to { actions.openAppInfo() },
+            "BLUETOOTH APP" to { showCheck(false); actions.chooseFor(Slot.BLUETOOTH) },
+            "CLOSE" to { showCheck(false) },
+        ).forEachIndexed { i, (label, onTap) ->
+            val b = text(16, Palette.INK, Fonts.semi, 0.12f).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setPadding(u(26), 0, u(26), 0)
+                background = roundRect(0, px(28), Palette.BORDER, u(1))
+                foreground = ripple(roundRect(Palette.WHITE, px(28)))
+                isClickable = true
+                setOnClickListener { onTap() }
+            }
+            buttons.addView(b, ll(wrap, u(56)).apply { if (i > 0) leftMargin = u(12) })
+        }
+        panel.addView(buttons, ll(wrap, wrap).apply { topMargin = u(18) })
+        check.addView(panel, FrameLayout.LayoutParams(match, match).apply { setMargins(u(56), u(32), u(56), u(32)) })
+    }
+
+    private fun showCheck(on: Boolean) {
+        check.animate().cancel()
+        if (on) {
+            checkText.text = "Looking…"
+            MusicCheck.build(ctx, "${root.width}×${root.height} at ${ctx.resources.displayMetrics.densityDpi} dpi") { report ->
+                if (check.visibility == View.VISIBLE) checkText.text = report
+            }
+            check.alpha = 0f
+            check.visibility = View.VISIBLE
+            check.animate().alpha(1f).setDuration(160).withLayer().start()
+        } else if (check.visibility == View.VISIBLE) {
+            check.animate().alpha(0f).setDuration(140).withLayer().withEndAction { check.visibility = View.GONE }.start()
+        }
     }
 
     // Speed alert: a small panel above the speed with a few limits. Above the limit the speed turns amber.
@@ -525,6 +565,8 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         }
         picker.animate().cancel()
         picker.visibility = View.GONE
+        check.animate().cancel()
+        check.visibility = View.GONE
         raiseCurtain()
         curtain.animate().alpha(0f).setDuration(900).setInterpolator(DecelerateInterpolator())
             .withEndAction { curtain.visibility = View.GONE }.start()
@@ -633,9 +675,9 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
     fun setNowPlaying(np: NowPlaying?, access: Boolean, lookedUp: Bitmap?) {
         current = np
         when {
-            !access -> {
+            np == null && !access -> {
                 npTitle.setIfChanged("Music info is off")
-                npArtist.setIfChanged("Tap here to allow it")
+                npArtist.setIfChanged("Tap to allow it, hold to see more")
             }
             np == null || np.title.isBlank() -> {
                 npTitle.setIfChanged("Nothing playing")
@@ -652,11 +694,13 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
             if (bitmap != null) {
                 art.setImageBitmap(bitmap)
                 art.visibility = View.VISIBLE
-                artIcon.visibility = View.GONE
+                artScrim.visibility = View.VISIBLE
+                placeholder.visibility = View.INVISIBLE
             } else {
                 art.setImageDrawable(null)
                 art.visibility = View.GONE
-                artIcon.visibility = View.VISIBLE
+                artScrim.visibility = View.GONE
+                placeholder.visibility = View.VISIBLE
             }
             val tint = bitmap?.let { try { CoverColor.of(it) } catch (e: Exception) { null } } ?: Palette.ACCENT
             setAccent(tint)

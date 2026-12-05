@@ -1,8 +1,8 @@
 # Dash
 
-A light home screen for a cheap Android car head unit (1280×720): big clock, GPS speed, Android Auto,
-what's playing with its cover, and a dock for Maps, Music, Bluetooth, Phone, Apps and Settings.
-Plain Android views, no libraries, about 360 KB.
+A light home screen for a cheap Android car head unit (1280×720): big clock, GPS speed, what's playing
+with its cover on a card across the right side, and a dock for Maps, Music, Bluetooth, Phone, Apps and Settings.
+Plain Android views, no libraries, about 390 KB.
 
 ## Install from a Mac
 
@@ -20,8 +20,12 @@ The APK is on the Releases page. Then on the unit:
 4. Hold Maps, Music, Bluetooth or Phone to choose the app it opens. Hold Settings for the home-app chooser.
 
 Swipe the music card left or right to skip tracks. Covers the Bluetooth app doesn't pass on are looked up online
-(Deezer, then Apple) from the song name; if the Bluetooth app shows the song only in its notification, Dash reads
-it from there, and the card takes the cover's colour, with a soft light in the cover's colours behind it.
+(Deezer, then Apple) from the song name. Dash takes the song from any app's media session, from the Bluetooth
+app's own media service, from its notification, or from the broadcasts it sends (names Dash finds in that app's
+code). The card takes the cover's colour, with a soft light in the cover's colours behind it.
+
+If the song doesn't show, hold the music card: the check screen lists everything Dash can see of the music and the
+unit. Take a photo of it.
 
 The sky follows the real sunrise and sunset where you are, with tonight's moon, a dimmer screen at night and the
 odd shooting star. The date line shows the weather (Open-Meteo, when online), the line above the speed shows

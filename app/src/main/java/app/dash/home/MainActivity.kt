@@ -3,10 +3,12 @@ package app.dash.home
 import android.Manifest
 import android.app.Activity
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -226,8 +228,20 @@ class MainActivity : Activity(), HomeUi.Actions {
         if (!Apps.start(this, Intent(Settings.ACTION_HOME_SETTINGS))) openSettings()
     }
 
+    /** Notification access, by whichever page this unit's Settings has; app info as the last resort. */
     override fun openMusicAccess() {
-        Apps.start(this, Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        val listener = ComponentName(this, MediaListener::class.java).flattenToString()
+        val pages = ArrayList<Intent>()
+        pages.add(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        if (Build.VERSION.SDK_INT >= 30) {
+            pages.add(Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, listener))
+        }
+        if (pages.none { Apps.start(this, it) }) openAppInfo()
+    }
+
+    /** Dash's app info: on Android 13+ its ⋮ menu has "Allow restricted settings" for apps installed from a file. */
+    override fun openAppInfo() {
+        if (!Apps.start(this, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))) openSettings()
     }
 
     private fun showDrawer(slot: Slot?) {

@@ -59,6 +59,7 @@ object Palette {
     val PANEL = 0xF5101216.toInt()
     val PICKER_SCRIM = 0x80000000.toInt()
     val CURTAIN = 0xFF040506.toInt() // the start-up moment fades in from this
+    val ON_ART = 0xBFEDEEF0.toInt() // second line of text, readable on a cover as well as on the dark card
 }
 
 /**
