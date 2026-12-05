@@ -16,18 +16,25 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.text.TextUtils
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.animation.LinearInterpolator
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.util.Random
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 
 object Palette {
     val ACCENT = 0xFFD4B47A.toInt()
@@ -43,6 +50,7 @@ object Palette {
     val DRAWER_BG = 0xF5060708.toInt()
     val WHITE = 0xFFFFFFFF.toInt()
     val NIGHT_DIM = 0x38000000 // laid over the home screen at night, so white text doesn't glare
+    val DRIVE_SCRIM = 0xB3060708.toInt()
 }
 
 /** A row that turns a sideways swipe into [onSwipe] (true when swiped left, for the next track); taps still reach its children. */
@@ -160,13 +168,20 @@ object Scenes {
  */
 class SceneView(context: Context) : View(context) {
     var scene: Scene = Scenes.night
-        set(value) {
-            if (field !== value) {
-                field = value
-                render()
-                invalidate()
-            }
-        }
+        private set
+    private var moonPhase = 0.5f
+    private var south = false
+
+    /** Repaints only when the time of day changes, or when tonight's moon would look different. */
+    fun show(next: Scene, phase: Float, southern: Boolean) {
+        val moonChanged = next === Scenes.night && (abs(phase - moonPhase) > 0.01f || southern != south)
+        if (next === scene && !moonChanged) return
+        scene = next
+        moonPhase = phase
+        south = southern
+        render()
+        invalidate()
+    }
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private var picture: Bitmap? = null
@@ -247,16 +262,20 @@ class SceneView(context: Context) : View(context) {
             }
         }
 
-        // Sun or moon with a soft halo.
+        // Sun, or tonight's moon, with a soft halo.
         val b = s.body
         val bx = b.x * sx
         val by = b.y * sy
         val br = b.r * sr
-        paint.shader = RadialGradient(bx, by, br * 3.6f, b.halo, b.halo and 0x00FFFFFF, Shader.TileMode.CLAMP)
-        c.drawCircle(bx, by, br * 3.6f, paint)
-        paint.shader = null
-        paint.color = b.color
-        c.drawCircle(bx, by, br, paint)
+        if (s === Scenes.night) {
+            drawMoon(c, bx, by, br, b)
+        } else {
+            paint.shader = RadialGradient(bx, by, br * 3.6f, b.halo, b.halo and 0x00FFFFFF, Shader.TileMode.CLAMP)
+            c.drawCircle(bx, by, br * 3.6f, paint)
+            paint.shader = null
+            paint.color = b.color
+            c.drawCircle(bx, by, br, paint)
+        }
 
         // Ridges far to near; the far ones catch a thin line of light along the top.
         val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -284,6 +303,41 @@ class SceneView(context: Context) : View(context) {
         }
     }
 
+    /**
+     * The moon as it looks tonight: the lit part bounded by the edge on one side and the terminator (an ellipse
+     * that sweeps across as the month goes on) on the other; the dark part faintly visible, as earthshine.
+     */
+    private fun drawMoon(c: Canvas, x: Float, y: Float, r: Float, b: Body) {
+        val angle = moonPhase * 2.0 * PI
+        val lit = ((1.0 - cos(angle)) / 2.0).toFloat() // 0 new … 1 full
+        val haloAlpha = (Color.alpha(b.halo) * (0.25f + 0.75f * lit)).toInt()
+        val halo = (b.halo and 0x00FFFFFF) or (haloAlpha shl 24)
+        paint.shader = RadialGradient(x, y, r * 3.6f, halo, halo and 0x00FFFFFF, Shader.TileMode.CLAMP)
+        c.drawCircle(x, y, r * 3.6f, paint)
+        paint.shader = null
+        paint.color = (b.color and 0x00FFFFFF) or (0x1C shl 24)
+        c.drawCircle(x, y, r, paint)
+        if (lit < 0.01f) return
+        val terminator = cos(angle).toFloat()
+        val waxing = moonPhase < 0.5f
+        val side = if (waxing != south) 1f else -1f // north of the equator a waxing moon is lit on the right
+        val path = Path()
+        val steps = 24
+        for (i in 0..steps) {
+            val t = PI * i / steps
+            val px = x + side * r * sin(t).toFloat()
+            val py = y - r * cos(t).toFloat()
+            if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+        }
+        for (i in steps downTo 0) {
+            val t = PI * i / steps
+            path.lineTo(x + side * terminator * r * sin(t).toFloat(), y - r * cos(t).toFloat())
+        }
+        path.close()
+        paint.color = b.color
+        c.drawPath(path, paint)
+    }
+
     private fun edgePath(r: FloatArray, sx: Float, sy: Float): Path = Path().apply {
         moveTo(r[0] * sx, r[1] * sy)
         var j = 2
@@ -298,8 +352,84 @@ class SceneView(context: Context) : View(context) {
     }
 }
 
+/**
+ * Now and then at night, a faint shooting star across the upper sky. It draws nothing the rest of the time,
+ * and while it flies (under a second) only this view redraws.
+ */
+class StreakView(context: Context) : View(context) {
+    private val tail = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val head = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    private val rnd = Random()
+    private var animator: ValueAnimator? = null
+    private var progress = -1f
+    private var startX = 0f
+    private var startY = 0f
+    private var angle = 0f
+    private var travel = 0f
+    private var length = 0f
+
+    fun shoot(scale: Float) {
+        if (animator?.isRunning == true || width == 0 || height == 0) return
+        val sx = width / 1280f
+        val sy = height / 720f
+        startX = (120f + rnd.nextFloat() * 560f) * sx
+        startY = (30f + rnd.nextFloat() * 170f) * sy
+        val dip = 18f + rnd.nextFloat() * 17f
+        angle = if (rnd.nextBoolean()) dip else 180f - dip
+        travel = (240f + rnd.nextFloat() * 120f) * scale
+        length = (110f + rnd.nextFloat() * 80f) * scale
+        tail.strokeWidth = max(1f, 1.4f * scale)
+        tail.shader = LinearGradient(-length, 0f, 0f, 0f, 0x00FFFFFF, 0xCCFFFFFF.toInt(), Shader.TileMode.CLAMP)
+        animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 950L
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                progress = it.animatedValue as Float
+                invalidate()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    progress = -1f
+                    invalidate()
+                }
+            })
+            start()
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val p = progress
+        if (p < 0f) return
+        val fade = when {
+            p < 0.15f -> p / 0.15f
+            p > 0.6f -> (1f - p) / 0.4f
+            else -> 1f
+        }
+        val rad = Math.toRadians(angle.toDouble())
+        canvas.save()
+        canvas.translate(startX + travel * p * cos(rad).toFloat(), startY + travel * p * sin(rad).toFloat())
+        canvas.rotate(angle)
+        tail.alpha = (fade * 255).toInt()
+        canvas.drawLine(-length * min(1f, p * 4f), 0f, 0f, 0f, tail)
+        head.alpha = (fade * 230).toInt()
+        canvas.drawCircle(0f, 0f, tail.strokeWidth * 0.9f, head)
+        canvas.restore()
+    }
+}
+
 /** A thin track with a filled part; changing it only redraws this view. */
-class BarView(context: Context, private val track: Int, private val fill: Int) : View(context) {
+class BarView(context: Context, private val track: Int, fill: Int) : View(context) {
+    var fill = fill
+        set(value) {
+            if (value != field) {
+                field = value
+                invalidate()
+            }
+        }
+
     var fraction = 0f
         set(value) {
             val v = value.coerceIn(0f, 1f)

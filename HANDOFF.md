@@ -32,17 +32,31 @@ results over narration.
 A home-screen app (`app.dash.home`), about 360 KB, designed at 1280×720 and scaled to the screen with
 `s = min(w/1280, h/720)`.
 
-- **Home:** date, a big thin clock with a seconds line, GPS speed in km/h with a 0–180 bar ("—" until GPS has a
-  fix), and a sky background that follows the time of day (night, dawn, day, dusk). The sky is drawn once into a
-  cached bitmap. At night (20:00–04:59) a 22 % dark layer sits over the whole home screen so white text doesn't
-  glare (`Palette.NIGHT_DIM`).
+- **Home:** date with the weather beside it, a big thin clock with a seconds line, a line with heading and trip
+  (`NE 42°  ·  12.4 KM  ·  0:23`), and GPS speed in km/h with a 0–180 bar ("—" until GPS has a fix).
+- **Sky:** night, dawn, day and dusk follow the real sun for the car's position (`Sky.kt`, worked out offline;
+  night once the sun is 6° under, day once it's 8° up). The moon shows tonight's real phase. Before the first
+  position it falls back to fixed hours. The sky is drawn once into a cached bitmap and repainted only when the
+  scene or the moon changes. At night a 22 % dark layer sits over the home screen (`Palette.NIGHT_DIM`), and every
+  3–8 minutes a faint shooting star crosses the upper sky (`StreakView`, under a second, only while Dash shows).
+- **Position** (`Place` in `Speed.kt`): stored rounded to ~100 m in the app's prefs, updated after 5 km, seeded
+  from the last known location. Used for the sky and the weather only.
+- **Weather** (`Weather.kt`): Open-Meteo, free, no key, position rounded to ~1 km, checked at most every 30
+  minutes while Dash shows. Needs internet; the last reading stays when offline.
+- **Trip** (`Trip` in `Speed.kt`): starts when the car moves after 30+ minutes parked. Distance is summed fix by
+  fix while Dash is on screen; time spent in another app is bridged as a straight line (Android limits GPS for
+  apps in the background, and a foreground service isn't worth it). Heading comes from the GPS bearing above
+  8 km/h. Neither has been tried with a real GPS: the emulator always reports bearing 0.
+- **Drive view:** tap the speed. Huge speed over a dimmed sky, heading and trip under it, clock in the corner.
+  Tap anywhere, Back or Home to leave.
 - **Android Auto card:** opens Open Headunit (`com.andrerinas.headunitrevived`), else Headunit Reloaded
   (`gb.xxy.hr`, trial `gb.xxy.trial`). Hold it to pick another app.
 - **Now-playing card:** title, artist, cover, progress, prev/play/next. It reads Android media sessions through a
   notification listener (`MediaListener`, shown as "Dash music info"). When the playing app sends no cover, it
   looks one up online by artist and title: Deezer first, then iTunes. Tapping the card opens the app that's
   playing. Swiping the card left or right skips to the next or previous track. The prev/play/next circles sit in
-  64×76 touch areas so they're easy to hit while driving.
+  64×76 touch areas so they're easy to hit while driving. The card's label and progress bar take the cover's
+  main colour (`CoverColor`), champagne for grey covers.
 - **Bluetooth fallback:** if no media session has a song, Dash reads it from a notification posted by the
   Bluetooth button's app (or any app that marks its notification as playback): the title is taken as the song
   and the text as the artist. Lines like "Connected to …" or the app's own name are skipped
@@ -106,6 +120,8 @@ resolution, not 1280×720.
    (`settings put global window_animation_scale 0.5`, same for `transition_animation_scale` and
    `animator_duration_scale`). A lighter maps app is an option if the unit is simply too weak.
 4. **Dash on the real screen:** fix anything that looks off at the unit's resolution and density.
+5. **GPS extras on a real drive:** check the heading follows the road, the trip distance looks right, and the
+   sky switches near the real sunrise and sunset.
 
 ## Building on the Mac
 

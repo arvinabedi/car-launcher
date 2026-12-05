@@ -1,5 +1,6 @@
 package app.dash.home
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Outline
@@ -15,6 +16,7 @@ import android.widget.TextView
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
+import java.util.Random
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -48,34 +50,51 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         ctx.label(px(size), color, face, spacing, tabular)
 
     val root = FrameLayout(ctx)
-    val hills = SceneView(ctx)
+    private val hills = SceneView(ctx)
+    private val streak = StreakView(ctx)
+    private val content = column()
+    private val drive = FrameLayout(ctx)
     private val nightDim = View(ctx).apply { setBackgroundColor(Palette.NIGHT_DIM); visibility = View.GONE }
 
     private val date = text(16, Palette.MUTED, Fonts.semi, 0.28f)
+    private val weather = text(16, Palette.MUTED, Fonts.semi, 0.28f)
     private val time = text(248, Palette.INK, Fonts.thin, -0.04f, tabular = true)
     private val ampm = text(26, Palette.MUTED, Fonts.semi, 0.12f)
     private val secBar = BarView(ctx, Palette.HAIR, Palette.ACCENT)
     private val secs = text(15, Palette.MUTED, Fonts.semi, 0.06f, tabular = true)
+    private val tripLine = text(16, Palette.MUTED, Fonts.semi, 0.28f, tabular = true)
     private val speed = text(96, Palette.INK, Fonts.extraLight, -0.03f, tabular = true)
     private val speedBar = BarView(ctx, Palette.HAIR, Palette.ACCENT)
 
     private val art = ImageView(ctx)
     private val artIcon = ctx.tintedIcon(R.drawable.ic_music, Palette.MUTED)
+    private val npLabel = text(14, Palette.ACCENT, Fonts.semi, 0.22f)
     private val npTitle = text(26, Palette.INK, Fonts.medium)
     private val npArtist = text(17, Palette.MUTED, Fonts.regular)
     private val npBar = BarView(ctx, Palette.HAIR, Palette.ACCENT)
     private lateinit var playButton: FrameLayout
     private lateinit var playIcon: ImageView
 
+    private val driveClock = text(40, Palette.INK, Fonts.light, 0f, tabular = true)
+    private val driveSpeed = text(400, Palette.INK, Fonts.thin, -0.04f, tabular = true)
+    private val driveInfo = text(16, Palette.MUTED, Fonts.semi, 0.28f, tabular = true)
+    private val driveBar = BarView(ctx, Palette.HAIR, Palette.ACCENT)
+
     private val dateFormat = SimpleDateFormat("EEEE  d MMMM", Locale.getDefault())
     private var lastClockKey = -1
     private var current: NowPlaying? = null
     private var shownArt: Bitmap? = null
     private var playing: Boolean? = null
+    private var accent = Palette.ACCENT
+    private var shownAccent = Palette.ACCENT
+    private var accentAnim: ValueAnimator? = null
+    private val rnd = Random()
+    private var nextShot = 0L
 
     init {
         root.addView(hills, FrameLayout.LayoutParams(match, match))
-        val content = column().apply { setPadding(u(48), u(40), u(48), u(16)) }
+        root.addView(streak, FrameLayout.LayoutParams(match, match))
+        content.setPadding(u(48), u(40), u(48), u(16))
         root.addView(content, FrameLayout.LayoutParams(match, match))
 
         val main = row()
@@ -87,13 +106,18 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         main.addView(gap(u(48), match))
         main.addView(buildRight(), ll(u(500), match))
 
+        buildDrive()
+        root.addView(drive, FrameLayout.LayoutParams(match, match))
         root.addView(nightDim, FrameLayout.LayoutParams(match, match)) // on top; touches pass through it
     }
 
-    // Left: date, clock, seconds line, speed.
+    // Left: date and weather, clock, seconds line, heading and trip, speed.
     private fun buildLeft(): View {
         val col = column()
-        col.addView(date, ll(match, wrap))
+        val dateRow = row()
+        dateRow.addView(date, ll(wrap, wrap))
+        dateRow.addView(weather, ll(0, wrap, 1f).apply { leftMargin = u(18) })
+        col.addView(dateRow, ll(match, wrap))
 
         val clockRow = row()
         val clockInsets = time.digitInsets()
@@ -109,14 +133,20 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         col.addView(secRow, ll(match, wrap).apply { topMargin = u(30) })
 
         col.addView(gap(match, 0, 1f))
+        col.addView(tripLine, ll(match, wrap))
 
-        val speedCol = column()
+        // Tap the speed for the drive view.
+        val speedCol = column().apply {
+            isClickable = true
+            contentDescription = "Speed. Tap for the drive view."
+            setOnClickListener { showDrive(true) }
+        }
         val speedRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL } // baseline aligned
         speedRow.addView(speed, ll(wrap, wrap))
         speedRow.addView(text(18, Palette.MUTED, Fonts.semi, 0.18f).apply { text = "KM/H" }, ll(wrap, wrap).apply { leftMargin = u(12) })
         speed.text = "—"
         val speedInsets = speed.digitInsets()
-        speedCol.addView(speedRow, ll(wrap, wrap).apply { topMargin = -speedInsets[0]; bottomMargin = -speedInsets[1] })
+        speedCol.addView(speedRow, ll(wrap, wrap).apply { topMargin = u(18) - speedInsets[0]; bottomMargin = -speedInsets[1] })
         speedCol.addView(speedBar, ll(match, u(2)).apply { topMargin = u(20) })
         val scaleRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
         listOf("0", "60", "120", "180").forEachIndexed { i, mark ->
@@ -202,7 +232,8 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
             isClickable = true
             setOnClickListener { if (!MediaHub.access) actions.openMusicAccess() else openPlaying() }
         }
-        info.addView(text(14, Palette.ACCENT, Fonts.semi, 0.22f).apply { text = "NOW PLAYING" }, ll(wrap, wrap))
+        npLabel.text = "NOW PLAYING"
+        info.addView(npLabel, ll(wrap, wrap))
         info.addView(npTitle, ll(match, wrap).apply { topMargin = u(8) })
         info.addView(npArtist, ll(match, wrap).apply { topMargin = u(2) })
         info.addView(gap(match, 0, 1f))
@@ -290,35 +321,132 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
 
     private class DockItem(val label: String, val icon: Int, val onTap: () -> Unit, val onHold: (() -> Unit)?)
 
+    // Drive view: the speed huge over the sky, heading and trip under it, the clock in the corner.
+    private fun buildDrive() {
+        drive.visibility = View.GONE
+        drive.setBackgroundColor(Palette.DRIVE_SCRIM) // the sky stays faintly behind, the speed stands out
+        drive.isClickable = true
+        drive.contentDescription = "Drive view. Tap to go back."
+        drive.setOnClickListener { showDrive(false) }
+        drive.addView(driveClock, FrameLayout.LayoutParams(wrap, wrap, Gravity.TOP or Gravity.START).apply { leftMargin = u(48); topMargin = u(40) })
+        drive.addView(ctx.tintedIcon(R.drawable.ic_close, Palette.MUTED), FrameLayout.LayoutParams(u(28), u(28), Gravity.TOP or Gravity.END).apply { rightMargin = u(48); topMargin = u(46) })
+        val center = column().apply { gravity = Gravity.CENTER_HORIZONTAL }
+        driveSpeed.text = "—"
+        val insets = driveSpeed.digitInsets()
+        center.addView(driveSpeed, ll(wrap, wrap).apply { topMargin = -insets[0]; bottomMargin = -insets[1] })
+        center.addView(text(20, Palette.MUTED, Fonts.semi, 0.28f).apply { text = "KM/H" }, ll(wrap, wrap).apply { topMargin = u(30) })
+        center.addView(driveBar, ll(u(640), u(2)).apply { topMargin = u(34) })
+        center.addView(driveInfo, ll(wrap, wrap).apply { topMargin = u(22) })
+        drive.addView(center, FrameLayout.LayoutParams(wrap, wrap, Gravity.CENTER))
+    }
+
+    private fun showDrive(on: Boolean) {
+        val show = if (on) drive else content
+        val hide = if (on) content else drive
+        if (show.visibility == View.VISIBLE && show.alpha == 1f && hide.visibility != View.VISIBLE) return
+        show.animate().cancel()
+        hide.animate().cancel()
+        show.alpha = 0f
+        show.visibility = View.VISIBLE
+        show.animate().alpha(1f).setDuration(220).withLayer().start()
+        hide.animate().alpha(0f).setDuration(160).withLayer().withEndAction {
+            hide.visibility = View.INVISIBLE
+            hide.alpha = 1f
+        }.start()
+    }
+
+    /** Back or Home leave the drive view first. True when it was showing. */
+    fun closeDrive(): Boolean {
+        if (drive.visibility != View.VISIBLE) return false
+        showDrive(false)
+        return true
+    }
+
     /** Called once a second. Layout only changes once a minute, when the clock text does. */
     fun tick(now: Calendar, use24h: Boolean) {
+        val ms = now.timeInMillis
         val hour = now.get(Calendar.HOUR_OF_DAY)
         val minute = now.get(Calendar.MINUTE)
         val key = hour * 60 + minute + if (use24h) 0 else 10_000
         if (key != lastClockKey) {
             lastClockKey = key
             val shownHour = if (use24h) String.format(Locale.ROOT, "%02d", hour) else (if (hour % 12 == 0) 12 else hour % 12).toString()
-            time.text = String.format(Locale.ROOT, "%s:%02d", shownHour, minute)
+            val clock = String.format(Locale.ROOT, "%s:%02d", shownHour, minute)
+            time.text = clock
             if (use24h) {
                 ampm.visibility = View.GONE
+                driveClock.text = clock
             } else {
                 ampm.visibility = View.VISIBLE
                 ampm.text = if (hour < 12) "AM" else "PM"
+                driveClock.text = "$clock ${ampm.text}"
             }
             date.text = dateFormat.format(now.time).uppercase(Locale.getDefault())
-            val scene = Scenes.forHour(hour)
-            hills.scene = scene
-            nightDim.visibility = if (scene === Scenes.night) View.VISIBLE else View.GONE
+            updateSky(ms, hour)
+            updateTrip(ms)
         }
         val second = now.get(Calendar.SECOND)
         secs.text = String.format(Locale.ROOT, "%02d", second)
         secBar.fraction = second / 60f
         npBar.fraction = current?.progress() ?: 0f
+        maybeShoot(ms)
+    }
+
+    /** The real sky for this minute and place: sun, dawn and dusk at their true times, tonight's moon. */
+    private fun updateSky(ms: Long, hour: Int) {
+        val lat = Place.lat
+        val scene = Sky.scene(ms, lat, Place.lon, hour)
+        hills.show(scene, Sky.moonPhase(ms), (lat ?: 0.0) < 0.0)
+        nightDim.visibility = if (scene === Scenes.night) View.VISIBLE else View.GONE
+    }
+
+    /** The position moved: redo the sky now rather than at the next minute. */
+    fun placeChanged() {
+        val now = Calendar.getInstance()
+        updateSky(now.timeInMillis, now.get(Calendar.HOUR_OF_DAY))
+    }
+
+    /** Every few minutes at night, a shooting star. */
+    private fun maybeShoot(ms: Long) {
+        if (hills.scene !== Scenes.night) {
+            nextShot = 0L
+            return
+        }
+        if (nextShot == 0L) {
+            nextShot = ms + (60 + rnd.nextInt(120)) * 1000L
+        } else if (ms >= nextShot) {
+            streak.shoot(scale)
+            nextShot = ms + (180 + rnd.nextInt(300)) * 1000L
+        }
     }
 
     fun setSpeed(kmh: Int?) {
-        speed.setIfChanged(kmh?.toString() ?: "—")
-        speedBar.fraction = (kmh ?: 0) / 180f
+        val shown = kmh?.toString() ?: "—"
+        speed.setIfChanged(shown)
+        driveSpeed.setIfChanged(shown)
+        val f = (kmh ?: 0) / 180f
+        speedBar.fraction = f
+        driveBar.fraction = f
+    }
+
+    /** Heading and trip, after a new GPS fix. */
+    fun updateTrip(ms: Long = System.currentTimeMillis()) {
+        val parts = ArrayList<String>(3)
+        Trip.heading?.let { parts.add(compass(it)) }
+        parts.addAll(Trip.parts(ms))
+        val line = parts.joinToString("  ·  ")
+        tripLine.setIfChanged(line)
+        driveInfo.setIfChanged(line)
+    }
+
+    private fun compass(degrees: Float): String {
+        val d = ((degrees % 360f) + 360f) % 360f
+        val names = arrayOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+        return "${names[((d + 22.5f) / 45f).toInt() % 8]} ${d.roundToInt() % 360}°"
+    }
+
+    fun setWeather(value: String?) {
+        weather.setIfChanged(if (value.isNullOrEmpty()) "" else "·  $value")
     }
 
     fun setNowPlaying(np: NowPlaying?, access: Boolean, lookedUp: Bitmap?) {
@@ -349,6 +477,7 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
                 art.visibility = View.GONE
                 artIcon.visibility = View.VISIBLE
             }
+            setAccent(bitmap?.let { try { CoverColor.of(it) } catch (e: Exception) { null } } ?: Palette.ACCENT)
         }
         val isPlaying = np?.playing == true
         if (isPlaying != playing) {
@@ -357,5 +486,22 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
             playButton.contentDescription = if (isPlaying) "Pause" else "Play"
         }
         npBar.fraction = np?.progress() ?: 0f
+    }
+
+    /** The music card's label and progress bar take the cover's colour, easing over in under half a second. */
+    private fun setAccent(target: Int) {
+        if (target == accent) return
+        accent = target
+        accentAnim?.cancel()
+        accentAnim = ValueAnimator.ofArgb(shownAccent, target).apply {
+            duration = 450L
+            addUpdateListener {
+                val c = it.animatedValue as Int
+                shownAccent = c
+                npLabel.setTextColor(c)
+                npBar.fill = c
+            }
+            start()
+        }
     }
 }

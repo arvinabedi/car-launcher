@@ -21,7 +21,11 @@ The APK is on the Releases page. Then on the unit:
 
 Swipe the music card left or right to skip tracks. Covers the Bluetooth app doesn't pass on are looked up online
 (Deezer, then Apple) from the song name; if the Bluetooth app shows the song only in its notification, Dash reads
-it from there. At night the home screen dims slightly.
+it from there, and the card takes the cover's colour.
+
+The sky follows the real sunrise and sunset where you are, with tonight's moon, a dimmer screen at night and the
+odd shooting star. The date line shows the weather (Open-Meteo, when online), the line above the speed shows
+heading and trip, and tapping the speed opens a full-screen drive view.
 
 ## Build
 

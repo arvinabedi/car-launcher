@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaController
@@ -356,30 +357,73 @@ object ArtLookup {
 
     private fun find(artist: String, title: String): Bitmap? {
         val term = URLEncoder.encode("$artist $title".trim(), "UTF-8")
-        var url = fetch("https://api.deezer.com/search?limit=1&q=$term")
+        var url = httpGet("https://api.deezer.com/search?limit=1&q=$term")
             ?.let { JSONObject(String(it, Charsets.UTF_8)) }
             ?.optJSONArray("data")?.optJSONObject(0)?.optJSONObject("album")?.optString("cover_big")
             .orEmpty()
         if (url.isEmpty()) {
-            url = fetch("https://itunes.apple.com/search?media=music&entity=song&limit=1&term=$term")
+            url = httpGet("https://itunes.apple.com/search?media=music&entity=song&limit=1&term=$term")
                 ?.let { JSONObject(String(it, Charsets.UTF_8)) }
                 ?.optJSONArray("results")?.optJSONObject(0)?.optString("artworkUrl100")
                 .orEmpty()
                 .replace("100x100bb", "600x600bb")
         }
         if (url.isEmpty()) return null
-        val bytes = fetch(url) ?: return null
+        val bytes = httpGet(url) ?: return null
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
     }
+}
 
-    private fun fetch(url: String): ByteArray? {
-        val c = URL(url).openConnection() as HttpURLConnection
-        c.connectTimeout = 4000
-        c.readTimeout = 6000
-        return try {
-            if (c.responseCode == 200) c.inputStream.use { it.readBytes() } else null
-        } finally {
-            c.disconnect()
+/** A plain GET with short timeouts; null unless the server answers 200. Call it off the main thread. */
+internal fun httpGet(url: String): ByteArray? {
+    val c = URL(url).openConnection() as HttpURLConnection
+    c.connectTimeout = 4000
+    c.readTimeout = 6000
+    return try {
+        if (c.responseCode == 200) c.inputStream.use { it.readBytes() } else null
+    } finally {
+        c.disconnect()
+    }
+}
+
+/** The cover's main colour, made calm and readable on the dark card; null for black-and-white covers. */
+object CoverColor {
+    fun of(cover: Bitmap): Int? {
+        val small = try {
+            Bitmap.createScaledBitmap(cover, 24, 24, true)
+        } catch (e: Exception) {
+            return null
         }
+        val weight = FloatArray(36)
+        val satSum = FloatArray(36)
+        val hsv = FloatArray(3)
+        var counted = 0
+        for (y in 0 until small.height) for (x in 0 until small.width) {
+            Color.colorToHSV(small.getPixel(x, y), hsv)
+            val s = hsv[1]
+            val v = hsv[2]
+            if (s < 0.25f || v < 0.2f) continue
+            val w = s * v
+            val bucket = (hsv[0] / 10f).toInt().coerceIn(0, 35)
+            weight[bucket] += w
+            satSum[bucket] += s * w
+            counted++
+        }
+        if (small !== cover) small.recycle()
+        if (counted < 40) return null // mostly grey, black or white: keep the champagne accent
+        // The strongest hue, counting its neighbours so a gradient isn't split in two.
+        var best = 0
+        var bestScore = -1f
+        for (i in 0 until 36) {
+            val score = weight[(i + 35) % 36] * 0.5f + weight[i] + weight[(i + 1) % 36] * 0.5f
+            if (score > bestScore) {
+                bestScore = score
+                best = i
+            }
+        }
+        val hue = best * 10f + 5f
+        val blue = hue in 200f..280f // blues read darker, so lift them
+        val sat = (satSum[best] / weight[best].coerceAtLeast(0.001f)).coerceIn(0.3f, if (blue) 0.5f else 0.65f)
+        return Color.HSVToColor(floatArrayOf(hue, sat, if (blue) 0.97f else 0.9f))
     }
 }

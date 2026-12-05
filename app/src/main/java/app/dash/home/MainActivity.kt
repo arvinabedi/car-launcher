@@ -32,6 +32,7 @@ class MainActivity : Activity(), HomeUi.Actions {
     private val ticker = object : Runnable {
         override fun run() {
             ui?.tick(Calendar.getInstance(), DateFormat.is24HourFormat(this@MainActivity))
+            Weather.refresh(Place.lat, Place.lon) // returns at once unless 30 minutes have passed
             handler.postDelayed(this, 1010L - System.currentTimeMillis() % 1000L)
         }
     }
@@ -39,9 +40,12 @@ class MainActivity : Activity(), HomeUi.Actions {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Fonts.load(this)
-        speed = SpeedSource(this) { kmh -> ui?.setSpeed(kmh) }
+        Place.load(this)
+        Trip.load(this)
+        speed = SpeedSource(this, onChange = { kmh -> ui?.setSpeed(kmh) }, onLocation = { loc -> onFix(loc) })
         MediaHub.onChange = { showMedia() }
         ArtLookup.onChange = { showMedia() }
+        Weather.onChange = { ui?.setWeather(Weather.text) }
         frame = object : FrameLayout(this) {
             override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
                 super.onSizeChanged(w, h, oldw, oldh)
@@ -58,8 +62,15 @@ class MainActivity : Activity(), HomeUi.Actions {
         ui = home
         frame.addView(home.root, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         home.setSpeed(speed.kmh)
+        home.setWeather(Weather.text)
         showMedia()
         home.tick(Calendar.getInstance(), DateFormat.is24HourFormat(this))
+    }
+
+    private fun onFix(loc: android.location.Location) {
+        if (Place.update(this, loc)) ui?.placeChanged()
+        Trip.onFix(loc)
+        ui?.updateTrip()
     }
 
     private fun showMedia() {
@@ -74,6 +85,7 @@ class MainActivity : Activity(), HomeUi.Actions {
         MediaHub.refresh(this)
         showMedia()
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+            speed.lastKnown()?.let { if (Place.update(this, it)) ui?.placeChanged() }
             speed.start()
         } else if (!askedLocation) {
             askedLocation = true
@@ -85,6 +97,7 @@ class MainActivity : Activity(), HomeUi.Actions {
         super.onPause()
         handler.removeCallbacks(ticker)
         speed.stop()
+        Trip.save(this)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -94,12 +107,14 @@ class MainActivity : Activity(), HomeUi.Actions {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        closeDrawer() // pressing Home on the home screen closes the app list
+        // Pressing Home on the home screen closes the app list, then the drive view.
+        if (drawer != null) closeDrawer() else ui?.closeDrive()
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        closeDrawer() // the home screen itself never closes
+        // The home screen itself never closes.
+        if (drawer != null) closeDrawer() else ui?.closeDrive()
     }
 
     private fun hideSystemBars() {
