@@ -6,8 +6,11 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.Shader
@@ -34,6 +37,7 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 object Palette {
@@ -51,6 +55,109 @@ object Palette {
     val WHITE = 0xFFFFFFFF.toInt()
     val NIGHT_DIM = 0x38000000 // laid over the home screen at night, so white text doesn't glare
     val DRIVE_SCRIM = 0xB3060708.toInt()
+    val ALERT = 0xFFF0A23C.toInt() // amber: the speed above the alert limit
+    val PANEL = 0xF5101216.toInt()
+    val PICKER_SCRIM = 0x80000000.toInt()
+    val CURTAIN = 0xFF040506.toInt() // the start-up moment fades in from this
+}
+
+/**
+ * The cover's light: a soft oval in the cover's colours that fills this view, strongest in the middle and
+ * fading smoothly to nothing at its rim. The cover is averaged down to 3x3 colours and painted once per song
+ * into a picture the size of the view; each frame only draws that picture.
+ */
+class GlowView(context: Context) : View(context) {
+    private var grid: Bitmap? = null
+    private var picture: Bitmap? = null
+
+    override fun hasOverlappingRendering() = false // fading it costs nothing extra
+
+    /** Shows a grid made by [gridOf]; null clears the glow. */
+    fun setGrid(next: Bitmap?) {
+        if (next === grid) return
+        grid?.recycle()
+        grid = next
+        render()
+        invalidate()
+    }
+
+    companion object {
+        /**
+         * The cover as 3x3 colours, each the average of its part of the cover (a plain downscale to 3x3 would
+         * sample only a few pixels), at an even brightness so dark covers glow too. Grey or black parts take
+         * [tint], the card's accent.
+         */
+        fun gridOf(cover: Bitmap?, tint: Int): Bitmap? {
+            if (cover == null) return null
+            return try {
+                val small = Bitmap.createScaledBitmap(cover, 24, 24, true)
+                val px = IntArray(24 * 24)
+                small.getPixels(px, 0, 24, 0, 0, 24, 24)
+                if (small !== cover) small.recycle()
+                val tintHsv = FloatArray(3).also { Color.colorToHSV(tint, it) }
+                val hsv = FloatArray(3)
+                val out = IntArray(9)
+                for (gy in 0..2) for (gx in 0..2) {
+                    var r = 0
+                    var g = 0
+                    var b = 0
+                    for (y in gy * 8 until gy * 8 + 8) for (x in gx * 8 until gx * 8 + 8) {
+                        val c = px[y * 24 + x]
+                        r += (c shr 16) and 255
+                        g += (c shr 8) and 255
+                        b += c and 255
+                    }
+                    Color.colorToHSV(Color.rgb(r / 64, g / 64, b / 64), hsv)
+                    if (hsv[1] < 0.22f || hsv[2] < 0.12f) {
+                        hsv[0] = tintHsv[0]
+                        hsv[1] = tintHsv[1]
+                    }
+                    hsv[1] = hsv[1].coerceIn(0.25f, 0.6f) // light, not neon
+                    hsv[2] = 0.55f + 0.35f * hsv[2]
+                    out[gy * 3 + gx] = Color.HSVToColor(hsv)
+                }
+                Bitmap.createBitmap(out, 3, 3, Bitmap.Config.ARGB_8888)
+            } catch (e: Exception) {
+                null
+            }
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        render()
+    }
+
+    private fun render() {
+        picture?.recycle()
+        picture = null
+        val g = grid ?: return
+        if (width <= 0 || height <= 0) return
+        val w = width
+        val h = height
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        c.drawBitmap(g, null, Rect(0, 0, w, h), Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG))
+        // Strength (1 - t²)², t from the middle to the rim: like light, no edge anywhere. Dithered, so the faint
+        // outer part doesn't band on a dark sky.
+        val ts = floatArrayOf(0f, 0.2f, 0.4f, 0.6f, 0.8f, 1f)
+        val alphas = IntArray(ts.size) { i ->
+            val k = 1f - ts[i] * ts[i]
+            ((k * k * 255f).roundToInt() shl 24)
+        }
+        val radius = w / 2f
+        val mask = RadialGradient(radius, h / 2f, radius, alphas, ts, Shader.TileMode.CLAMP)
+        mask.setLocalMatrix(Matrix().apply { setScale(1f, h.toFloat() / w, radius, h / 2f) })
+        val fade = Paint(Paint.DITHER_FLAG).apply {
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+            shader = mask
+        }
+        c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), fade)
+        picture = bmp
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        picture?.let { canvas.drawBitmap(it, 0f, 0f, null) }
+    }
 }
 
 /** A row that turns a sideways swipe into [onSwipe] (true when swiped left, for the next track); taps still reach its children. */
@@ -439,6 +546,15 @@ class BarView(context: Context, private val track: Int, fill: Int) : View(contex
             }
         }
 
+    /** A small tick across the track (the speed alert's limit); negative for none. */
+    var mark = -1f
+        set(value) {
+            if (value != field) {
+                field = value
+                invalidate()
+            }
+        }
+
     private val paint = Paint()
 
     override fun onDraw(canvas: Canvas) {
@@ -447,6 +563,12 @@ class BarView(context: Context, private val track: Int, fill: Int) : View(contex
         if (fraction > 0f) {
             paint.color = fill
             canvas.drawRect(0f, 0f, width * fraction, height.toFloat(), paint)
+        }
+        if (mark in 0f..1f) {
+            val x = width * mark
+            val half = max(1f, height.toFloat())
+            paint.color = Palette.ALERT
+            canvas.drawRect(x - half, -height * 3f, x + half, height * 4f, paint)
         }
     }
 }

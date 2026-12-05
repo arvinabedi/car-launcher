@@ -49,6 +49,14 @@ A home-screen app (`app.dash.home`), about 360 KB, designed at 1280×720 and sca
   8 km/h. Neither has been tried with a real GPS: the emulator always reports bearing 0.
 - **Drive view:** tap the speed. Huge speed over a dimmed sky, heading and trip under it, clock in the corner.
   Tap anywhere, Back or Home to leave.
+- **Speed alert:** hold the speed. A small panel offers OFF, 50, 80, 100, 120, 140 (prefs key `speed_limit`).
+  The limit shows as an amber tick on both speed bars; above it the speed and bars turn amber. It turns back
+  only below the limit, so a speed sitting on it doesn't flicker. Back or Home close the panel.
+- **Start-up moment** (`HomeUi.intro`, triggered in `MainActivity`): the screen fades up from dark, then the
+  clock side, the cards and the dock rise into place (about 1.5 s). It plays when Dash starts within 10 minutes
+  of boot, or when the screen wakes after 60+ seconds off (most units sleep with the ignition). A minute into
+  screen-off a dark curtain goes up, so the screen wakes to dark rather than the old frame. Tested on the
+  emulator with a reboot and with KEYCODE_SLEEP / KEYCODE_WAKEUP; how the real unit sleeps is not known yet.
 - **Android Auto card:** opens Open Headunit (`com.andrerinas.headunitrevived`), else Headunit Reloaded
   (`gb.xxy.hr`, trial `gb.xxy.trial`). Hold it to pick another app.
 - **Now-playing card:** title, artist, cover, progress, prev/play/next. It reads Android media sessions through a
@@ -56,7 +64,10 @@ A home-screen app (`app.dash.home`), about 360 KB, designed at 1280×720 and sca
   looks one up online by artist and title: Deezer first, then iTunes. Tapping the card opens the app that's
   playing. Swiping the card left or right skips to the next or previous track. The prev/play/next circles sit in
   64×76 touch areas so they're easy to hit while driving. The card's label and progress bar take the cover's
-  main colour (`CoverColor`), champagne for grey covers.
+  main colour (`CoverColor`), champagne for grey covers. Behind the card, a soft oval of light in the cover's
+  colours spreads from the cover (`GlowView`: 3x3 average colours at an even brightness, painted once per song,
+  sitting behind both cards). The user found a first version that hugged the card's edges "fake"; keep it a
+  wide, soft bloom with no edge.
 - **Bluetooth fallback:** if no media session has a song, Dash reads it from a notification posted by the
   Bluetooth button's app (or any app that marks its notification as playback): the title is taken as the song
   and the text as the artist. Lines like "Connected to …" or the app's own name are skipped
@@ -122,6 +133,8 @@ resolution, not 1280×720.
 4. **Dash on the real screen:** fix anything that looks off at the unit's resolution and density.
 5. **GPS extras on a real drive:** check the heading follows the road, the trip distance looks right, and the
    sky switches near the real sunrise and sunset.
+6. **Start-up moment on the unit:** find out whether the unit powers down or sleeps with the ignition (does
+   `adb shell cat /proc/uptime` reset after a night?), and check the fade plays once when the car starts.
 
 ## Building on the Mac
 

@@ -2,12 +2,17 @@ package app.dash.home
 
 import android.Manifest
 import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.format.DateFormat
 import android.view.View
@@ -28,6 +33,48 @@ class MainActivity : Activity(), HomeUi.Actions {
     private lateinit var speed: SpeedSource
     private val handler = Handler(Looper.getMainLooper())
     private var askedLocation = false
+    private var resumed = false
+
+    // The start-up moment plays when the unit boots, or when the screen wakes after a minute or more off
+    // (most head units sleep with the ignition rather than power down).
+    private var introPending = false
+    private var screenOffAt = 0L
+    private val raiseCurtain = Runnable {
+        // A minute off: darken now, while the screen is still off, so it wakes to the dark rather than the old frame.
+        if (getSystemService(PowerManager::class.java)?.isInteractive == false) ui?.raiseCurtain()
+    }
+    private val dropIntro = Runnable {
+        // The screen woke on another app: no start-up moment when Dash comes up later.
+        if (introPending) {
+            introPending = false
+            ui?.lowerCurtain()
+        }
+    }
+    private val screen = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    screenOffAt = SystemClock.elapsedRealtime()
+                    handler.removeCallbacks(raiseCurtain)
+                    handler.postDelayed(raiseCurtain, LONG_OFF_MS)
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    handler.removeCallbacks(raiseCurtain)
+                    if (screenOffAt > 0L && SystemClock.elapsedRealtime() - screenOffAt >= LONG_OFF_MS) {
+                        introPending = true
+                        if (resumed) {
+                            playIntro()
+                        } else {
+                            ui?.raiseCurtain()
+                            handler.removeCallbacks(dropIntro)
+                            handler.postDelayed(dropIntro, 1500L)
+                        }
+                    }
+                    screenOffAt = 0L
+                }
+            }
+        }
+    }
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -53,6 +100,22 @@ class MainActivity : Activity(), HomeUi.Actions {
             }
         }
         setContentView(frame)
+        if (!bootIntroDone && SystemClock.elapsedRealtime() < BOOT_WINDOW_MS) {
+            bootIntroDone = true
+            introPending = true
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(screen, filter, Context.RECEIVER_NOT_EXPORTED) else registerReceiver(screen, filter)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        unregisterReceiver(screen)
+        handler.removeCallbacks(raiseCurtain)
+        handler.removeCallbacks(dropIntro)
     }
 
     private fun build(w: Int, h: Int) {
@@ -60,11 +123,20 @@ class MainActivity : Activity(), HomeUi.Actions {
         frame.removeAllViews()
         val home = HomeUi(this, w, h, this)
         ui = home
+        if (introPending) home.raiseCurtain() // the first frame is already dark
         frame.addView(home.root, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         home.setSpeed(speed.kmh)
         home.setWeather(Weather.text)
         showMedia()
         home.tick(Calendar.getInstance(), DateFormat.is24HourFormat(this))
+        if (introPending && resumed) playIntro()
+    }
+
+    private fun playIntro() {
+        val home = ui ?: return // build() plays it once the screen has its size
+        introPending = false
+        handler.removeCallbacks(dropIntro)
+        home.intro()
     }
 
     private fun onFix(loc: android.location.Location) {
@@ -79,6 +151,8 @@ class MainActivity : Activity(), HomeUi.Actions {
 
     override fun onResume() {
         super.onResume()
+        resumed = true
+        if (introPending) playIntro()
         hideSystemBars()
         handler.removeCallbacks(ticker)
         handler.post(ticker)
@@ -95,6 +169,7 @@ class MainActivity : Activity(), HomeUi.Actions {
 
     override fun onPause() {
         super.onPause()
+        resumed = false
         handler.removeCallbacks(ticker)
         speed.stop()
         Trip.save(this)
@@ -107,14 +182,14 @@ class MainActivity : Activity(), HomeUi.Actions {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        // Pressing Home on the home screen closes the app list, then the drive view.
-        if (drawer != null) closeDrawer() else ui?.closeDrive()
+        // Pressing Home on the home screen closes the app list, then the speed alert, then the drive view.
+        if (drawer != null) closeDrawer() else ui?.closeOverlay()
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         // The home screen itself never closes.
-        if (drawer != null) closeDrawer() else ui?.closeDrive()
+        if (drawer != null) closeDrawer() else ui?.closeOverlay()
     }
 
     private fun hideSystemBars() {
@@ -173,5 +248,11 @@ class MainActivity : Activity(), HomeUi.Actions {
             it.dispose()
         }
         drawer = null
+    }
+
+    private companion object {
+        const val LONG_OFF_MS = 60_000L
+        const val BOOT_WINDOW_MS = 10 * 60_000L
+        var bootIntroDone = false // once per process, so the activity coming back doesn't replay it
     }
 }

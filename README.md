@@ -21,11 +21,13 @@ The APK is on the Releases page. Then on the unit:
 
 Swipe the music card left or right to skip tracks. Covers the Bluetooth app doesn't pass on are looked up online
 (Deezer, then Apple) from the song name; if the Bluetooth app shows the song only in its notification, Dash reads
-it from there, and the card takes the cover's colour.
+it from there, and the card takes the cover's colour, with a soft light in the cover's colours behind it.
 
 The sky follows the real sunrise and sunset where you are, with tonight's moon, a dimmer screen at night and the
 odd shooting star. The date line shows the weather (Open-Meteo, when online), the line above the speed shows
-heading and trip, and tapping the speed opens a full-screen drive view.
+heading and trip, and tapping the speed opens a full-screen drive view. Hold the speed to set a speed alert
+(50 to 140 km/h): above it the speed turns amber. When the unit starts, or wakes after a minute or more off, the
+screen fades up from dark and the clock, cards and dock rise into place.
 
 ## Build
 

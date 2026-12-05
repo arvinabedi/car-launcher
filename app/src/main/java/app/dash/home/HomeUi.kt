@@ -1,5 +1,6 @@
 package app.dash.home
 
+import android.animation.ArgbEvaluator
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Bitmap
@@ -9,6 +10,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
+import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -55,6 +57,12 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
     private val content = column()
     private val drive = FrameLayout(ctx)
     private val nightDim = View(ctx).apply { setBackgroundColor(Palette.NIGHT_DIM); visibility = View.GONE }
+    private val picker = FrameLayout(ctx)
+    private val curtain = View(ctx).apply { setBackgroundColor(Palette.CURTAIN); visibility = View.GONE }
+    private val glow = GlowView(ctx).apply { alpha = 0f }
+    private lateinit var leftCol: View
+    private lateinit var rightCol: View
+    private lateinit var dockView: View
 
     private val date = text(16, Palette.MUTED, Fonts.semi, 0.28f)
     private val weather = text(16, Palette.MUTED, Fonts.semi, 0.28f)
@@ -90,25 +98,42 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
     private var accentAnim: ValueAnimator? = null
     private val rnd = Random()
     private var nextShot = 0L
+    private var glowOn = false
+    private var limit = ctx.dashPrefs().getInt("speed_limit", 0) // km/h; 0 = no alert
+    private var kmh: Int? = null
+    private var over = false
+    private var alertLevel = 0f
+    private var alertAnim: ValueAnimator? = null
+    private val chips = ArrayList<Pair<Int, TextView>>()
 
     init {
         root.addView(hills, FrameLayout.LayoutParams(match, match))
         root.addView(streak, FrameLayout.LayoutParams(match, match))
         content.setPadding(u(48), u(40), u(48), u(16))
+        // The cover glow spills past the music card, into the gaps and the padding.
+        content.clipChildren = false
+        content.clipToPadding = false
         root.addView(content, FrameLayout.LayoutParams(match, match))
 
-        val main = row()
+        val main = row().apply { clipChildren = false }
         content.addView(main, ll(match, 0, 1f))
         content.addView(gap(match, u(28)))
-        content.addView(buildDock(), ll(match, u(92)))
+        dockView = buildDock()
+        content.addView(dockView, ll(match, u(92)))
 
-        main.addView(buildLeft(), ll(0, match, 1f))
+        leftCol = buildLeft()
+        main.addView(leftCol, ll(0, match, 1f))
         main.addView(gap(u(48), match))
-        main.addView(buildRight(), ll(u(500), match))
+        rightCol = buildRight()
+        main.addView(rightCol, ll(u(500), match))
 
         buildDrive()
         root.addView(drive, FrameLayout.LayoutParams(match, match))
-        root.addView(nightDim, FrameLayout.LayoutParams(match, match)) // on top; touches pass through it
+        buildPicker()
+        root.addView(picker, FrameLayout.LayoutParams(match, match))
+        root.addView(nightDim, FrameLayout.LayoutParams(match, match)) // touches pass through it
+        root.addView(curtain, FrameLayout.LayoutParams(match, match))
+        applyLimit()
     }
 
     // Left: date and weather, clock, seconds line, heading and trip, speed.
@@ -135,11 +160,13 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         col.addView(gap(match, 0, 1f))
         col.addView(tripLine, ll(match, wrap))
 
-        // Tap the speed for the drive view.
+        // Tap the speed for the drive view, hold it for the speed alert.
         val speedCol = column().apply {
             isClickable = true
-            contentDescription = "Speed. Tap for the drive view."
+            clipChildren = false // the alert's tick reaches above and below the bar
+            contentDescription = "Speed. Tap for the drive view, hold to set a speed alert."
             setOnClickListener { showDrive(true) }
+            setOnLongClickListener { showPicker(true); true }
         }
         val speedRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL } // baseline aligned
         speedRow.addView(speed, ll(wrap, wrap))
@@ -164,7 +191,17 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         col.addView(buildAutoCard(), ll(match, 0, 1f))
         col.addView(gap(match, u(20)))
         col.addView(buildNowPlaying(), ll(match, u(200)))
-        return col
+        // The cover's light: a wide, soft oval centred on the cover (23 + 76 in from the card's left edge, half
+        // the card's 200 down). It sits behind both cards, so it shows mostly beside and between them.
+        val frame = FrameLayout(ctx).apply { clipChildren = false }
+        val rx = u(300)
+        val ry = u(170)
+        frame.addView(glow, FrameLayout.LayoutParams(2 * rx, 2 * ry, Gravity.BOTTOM or Gravity.START).apply {
+            leftMargin = u(99) - rx
+            bottomMargin = u(100) - ry
+        })
+        frame.addView(col, FrameLayout.LayoutParams(match, match))
+        return frame
     }
 
     private fun buildAutoCard(): View {
@@ -330,7 +367,7 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         drive.setOnClickListener { showDrive(false) }
         drive.addView(driveClock, FrameLayout.LayoutParams(wrap, wrap, Gravity.TOP or Gravity.START).apply { leftMargin = u(48); topMargin = u(40) })
         drive.addView(ctx.tintedIcon(R.drawable.ic_close, Palette.MUTED), FrameLayout.LayoutParams(u(28), u(28), Gravity.TOP or Gravity.END).apply { rightMargin = u(48); topMargin = u(46) })
-        val center = column().apply { gravity = Gravity.CENTER_HORIZONTAL }
+        val center = column().apply { gravity = Gravity.CENTER_HORIZONTAL; clipChildren = false }
         driveSpeed.text = "—"
         val insets = driveSpeed.digitInsets()
         center.addView(driveSpeed, ll(wrap, wrap).apply { topMargin = -insets[0]; bottomMargin = -insets[1] })
@@ -355,11 +392,153 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         }.start()
     }
 
-    /** Back or Home leave the drive view first. True when it was showing. */
-    fun closeDrive(): Boolean {
+    /** Back or Home close the speed alert picker, then the drive view. True when something closed. */
+    fun closeOverlay(): Boolean {
+        if (picker.visibility == View.VISIBLE) {
+            showPicker(false)
+            return true
+        }
         if (drive.visibility != View.VISIBLE) return false
         showDrive(false)
         return true
+    }
+
+    // Speed alert: a small panel above the speed with a few limits. Above the limit the speed turns amber.
+    private fun buildPicker() {
+        picker.visibility = View.GONE
+        picker.setBackgroundColor(Palette.PICKER_SCRIM)
+        picker.isClickable = true
+        picker.setOnClickListener { showPicker(false) }
+        val panel = column().apply {
+            background = roundRect(Palette.PANEL, px(24), Palette.BORDER, u(1))
+            setPadding(u(28), u(24), u(28), u(28))
+            isClickable = true // a tap on the panel itself keeps it open
+        }
+        panel.addView(text(14, Palette.MUTED, Fonts.semi, 0.22f).apply { text = "SPEED ALERT" }, ll(wrap, wrap))
+        panel.addView(text(20, Palette.INK, Fonts.regular).apply { text = "The speed turns amber above this." }, ll(wrap, wrap).apply { topMargin = u(10) })
+        val choices = row()
+        listOf(0, 50, 80, 100, 120, 140).forEachIndexed { i, value ->
+            val chip = text(18, Palette.INK, Fonts.semi, 0.08f, tabular = true).apply {
+                text = if (value == 0) "OFF" else value.toString()
+                gravity = Gravity.CENTER
+                isClickable = true
+                contentDescription = if (value == 0) "No speed alert" else "Alert above $value km/h"
+                foreground = ripple(roundRect(Palette.WHITE, px(28)))
+                setOnClickListener { chooseLimit(value) }
+            }
+            chips.add(value to chip)
+            choices.addView(chip, ll(u(76), u(56)).apply { if (i > 0) leftMargin = u(10) })
+        }
+        panel.addView(choices, ll(wrap, wrap).apply { topMargin = u(22) })
+        picker.addView(panel, FrameLayout.LayoutParams(wrap, wrap, Gravity.BOTTOM or Gravity.START).apply { leftMargin = u(48); bottomMargin = u(300) })
+    }
+
+    private fun paintChips() {
+        for ((value, chip) in chips) {
+            val on = value == limit
+            chip.background = if (on) roundRect(Palette.INK, px(28)) else roundRect(0, px(28), Palette.BORDER, u(1))
+            chip.setTextColor(if (on) Palette.DARK else Palette.INK)
+        }
+    }
+
+    private fun showPicker(on: Boolean) {
+        picker.animate().cancel()
+        if (on) {
+            paintChips()
+            picker.alpha = 0f
+            picker.visibility = View.VISIBLE
+            picker.animate().alpha(1f).setDuration(160).withLayer().start()
+        } else if (picker.visibility == View.VISIBLE) {
+            picker.animate().alpha(0f).setDuration(140).withLayer().withEndAction { picker.visibility = View.GONE }.start()
+        }
+    }
+
+    private fun chooseLimit(value: Int) {
+        limit = value
+        ctx.dashPrefs().edit().putInt("speed_limit", value).apply()
+        paintChips()
+        applyLimit()
+        picker.postDelayed({ showPicker(false) }, 220) // long enough to see the choice land
+    }
+
+    /** The limit's tick on both speed bars, and the colour for the current speed. */
+    private fun applyLimit() {
+        val mark = if (limit > 0) limit / 180f else -1f
+        speedBar.mark = mark
+        driveBar.mark = mark
+        checkAlert()
+    }
+
+    /** Amber above the limit. It turns back only below the limit, so a speed hovering on it doesn't flicker. */
+    private fun checkAlert() {
+        val k = kmh
+        val next = when {
+            limit <= 0 || k == null -> false
+            k > limit -> true
+            k < limit -> false
+            else -> over
+        }
+        if (next == over) return
+        over = next
+        alertAnim?.cancel()
+        alertAnim = ValueAnimator.ofFloat(alertLevel, if (next) 1f else 0f).apply {
+            duration = 300L
+            addUpdateListener { paintAlert(it.animatedValue as Float) }
+            start()
+        }
+    }
+
+    private fun paintAlert(level: Float) {
+        alertLevel = level
+        val argb = ArgbEvaluator()
+        val textColor = argb.evaluate(level, Palette.INK, Palette.ALERT) as Int
+        val barColor = argb.evaluate(level, Palette.ACCENT, Palette.ALERT) as Int
+        speed.setTextColor(textColor)
+        driveSpeed.setTextColor(textColor)
+        speedBar.fill = barColor
+        driveBar.fill = barColor
+    }
+
+    /** A dark screen until [intro] fades it, so the first frame after the screen wakes isn't the old one. */
+    fun raiseCurtain() {
+        curtain.animate().cancel()
+        curtain.alpha = 1f
+        curtain.visibility = View.VISIBLE
+    }
+
+    fun lowerCurtain() {
+        curtain.animate().cancel()
+        curtain.visibility = View.GONE
+    }
+
+    /**
+     * The start-up moment: the sky fades in from dark, then the clock side, the cards and the dock rise into
+     * place one after another, and the cover glow blooms last. About a second and a half.
+     */
+    fun intro() {
+        if (drive.visibility == View.VISIBLE) {
+            drive.animate().cancel()
+            drive.visibility = View.GONE
+            content.animate().cancel()
+            content.alpha = 1f
+            content.visibility = View.VISIBLE
+        }
+        picker.animate().cancel()
+        picker.visibility = View.GONE
+        raiseCurtain()
+        curtain.animate().alpha(0f).setDuration(900).setInterpolator(DecelerateInterpolator())
+            .withEndAction { curtain.visibility = View.GONE }.start()
+        val ease = DecelerateInterpolator(1.6f)
+        arrayOf(leftCol, rightCol, dockView).forEachIndexed { i, v ->
+            v.animate().cancel()
+            v.alpha = 0f
+            v.translationY = px(16)
+            v.animate().alpha(1f).translationY(0f).setStartDelay(250L + 150L * i).setDuration(600).setInterpolator(ease).withLayer().start()
+        }
+        // The right side's layer would cut the glow off at the column's edge, so the glow waits until it's done.
+        glow.animate().cancel()
+        glow.alpha = 0f
+        if (glowOn) glow.animate().alpha(GLOW).setStartDelay(1000).setDuration(600).start()
     }
 
     /** Called once a second. Layout only changes once a minute, when the clock text does. */
@@ -421,12 +600,14 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
     }
 
     fun setSpeed(kmh: Int?) {
+        this.kmh = kmh
         val shown = kmh?.toString() ?: "—"
         speed.setIfChanged(shown)
         driveSpeed.setIfChanged(shown)
         val f = (kmh ?: 0) / 180f
         speedBar.fraction = f
         driveBar.fraction = f
+        checkAlert()
     }
 
     /** Heading and trip, after a new GPS fix. */
@@ -477,7 +658,9 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
                 art.visibility = View.GONE
                 artIcon.visibility = View.VISIBLE
             }
-            setAccent(bitmap?.let { try { CoverColor.of(it) } catch (e: Exception) { null } } ?: Palette.ACCENT)
+            val tint = bitmap?.let { try { CoverColor.of(it) } catch (e: Exception) { null } } ?: Palette.ACCENT
+            setAccent(tint)
+            setGlow(bitmap, tint)
         }
         val isPlaying = np?.playing == true
         if (isPlaying != playing) {
@@ -486,6 +669,17 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
             playButton.contentDescription = if (isPlaying) "Pause" else "Play"
         }
         npBar.fraction = np?.progress() ?: 0f
+    }
+
+    /** The glow behind the card fades out, takes the new cover's colours and fades back in. */
+    private fun setGlow(cover: Bitmap?, tint: Int) {
+        val grid = GlowView.gridOf(cover, tint) // now: the cover may be gone by the time the fade ends
+        glowOn = grid != null
+        glow.animate().cancel()
+        glow.animate().alpha(0f).setStartDelay(0).setDuration(if (glow.alpha > 0f) 180L else 0L).withEndAction {
+            glow.setGrid(grid)
+            if (grid != null) glow.animate().alpha(GLOW).setStartDelay(0).setDuration(500).start()
+        }.start()
     }
 
     /** The music card's label and progress bar take the cover's colour, easing over in under half a second. */
@@ -503,5 +697,9 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
             }
             start()
         }
+    }
+
+    private companion object {
+        const val GLOW = 0.7f
     }
 }
