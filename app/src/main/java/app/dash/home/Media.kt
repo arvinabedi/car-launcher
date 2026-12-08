@@ -370,10 +370,20 @@ object MediaHub {
     fun playPause() {
         val controls = sessionControls()
         when {
+            // A broadcast song's state can be stale; the audio coming out is not. Toggling blind would send "play" to
+            // a playing phone, and two quick ones skip a song.
+            controls == null && via == Via.CAST ->
+                mediaKey(if (Casts.musicActive()) KeyEvent.KEYCODE_MEDIA_PAUSE else KeyEvent.KEYCODE_MEDIA_PLAY)
             controls == null -> mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
             active?.playbackState?.state == PlaybackState.STATE_PLAYING -> controls.pause()
             else -> controls.play()
         }
+    }
+
+    /** Play, never pause: the session whose song shows, else the play key (a session without a song may be the radio). */
+    fun play() {
+        val controls = if (via == Via.SESSION) active?.transportControls else null
+        if (controls != null) controls.play() else mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
     }
 
     fun next() {

@@ -176,7 +176,6 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
 
         col.addView(gap(match, 0, 1f))
         col.addView(tripLine, ll(match, wrap))
-
         // Tap the speed for the drive view, hold it for the speed alert.
         val speedCol = column().apply {
             isClickable = true
@@ -265,6 +264,13 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         controls.addView(roundButton(R.drawable.ic_prev, 56, 0, Palette.INK, "Previous track") { skip(next = false) }, ll(u(76), u(84)).apply { leftMargin = -u(10) })
         playButton = roundButton(R.drawable.ic_play, 64, Palette.INK, Palette.DARK, "Play") { MediaHub.playPause() }
         playIcon = (playButton.getChildAt(0) as ViewGroup).getChildAt(0) as ImageView
+        // Hold play: music when the car starts, on or off.
+        playButton.setOnLongClickListener {
+            val on = !AutoPlay.isOn(ctx)
+            AutoPlay.setOn(ctx, on)
+            flashLabel(if (on) "PLAYS WHEN THE CAR STARTS" else "WAITS FOR YOU WHEN THE CAR STARTS")
+            true
+        }
         controls.addView(playButton, ll(u(76), u(84)))
         controls.addView(roundButton(R.drawable.ic_next, 56, 0, Palette.INK, "Next track") { skip(next = true) }, ll(u(76), u(84)))
         info.addView(controls, ll(wrap, wrap).apply { topMargin = u(8) })
@@ -286,9 +292,26 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         }
     }
 
+    /** A short word in the card's label, then back to "NOW PLAYING". */
+    private fun flashLabel(message: String) {
+        npLabel.removeCallbacks(restoreLabel)
+        npLabel.animate().cancel()
+        npLabel.alpha = 0f
+        npLabel.text = message
+        npLabel.animate().alpha(1f).setDuration(160).start()
+        npLabel.postDelayed(restoreLabel, 2600)
+    }
+
+    private val restoreLabel = Runnable {
+        npLabel.animate().alpha(0f).setDuration(160).withEndAction {
+            npLabel.text = "NOW PLAYING"
+            npLabel.animate().alpha(1f).setDuration(200).start()
+        }.start()
+    }
+
     /** The app that is playing (often the Bluetooth app), else the Music button's app. */
     private fun openPlaying() {
-        if (!MediaHub.openPlayingApp(ctx)) actions.openSlot(Slot.MUSIC)
+        if (!MediaHub.openPlayingApp(ctx)) actions.openSlot(Slot.BLUETOOTH)
     }
 
     /** A circle [size] across, centred in a larger touch area; the circle shows the press. */
@@ -314,8 +337,6 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         dock.addView(View(ctx).apply { setBackgroundColor(Palette.DOCK_LINE) }, ll(match, u(1)))
         val items = row()
         val specs = listOf(
-            DockItem("Maps", R.drawable.ic_nav, { actions.openSlot(Slot.MAPS) }, { actions.chooseFor(Slot.MAPS) }),
-            DockItem("Music", R.drawable.ic_music, { actions.openSlot(Slot.MUSIC) }, { actions.chooseFor(Slot.MUSIC) }),
             DockItem("Bluetooth", R.drawable.ic_bluetooth, { actions.openSlot(Slot.BLUETOOTH) }, { actions.chooseFor(Slot.BLUETOOTH) }),
             DockItem("Phone", R.drawable.ic_phone, { actions.openSlot(Slot.PHONE) }, { actions.chooseFor(Slot.PHONE) }),
             DockItem("Apps", R.drawable.ic_apps, { actions.openDrawer() }, null),
@@ -563,10 +584,10 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
             content.alpha = 1f
             content.visibility = View.VISIBLE
         }
-        picker.animate().cancel()
-        picker.visibility = View.GONE
-        check.animate().cancel()
-        check.visibility = View.GONE
+        for (overlay in arrayOf(picker, check)) {
+            overlay.animate().cancel()
+            overlay.visibility = View.GONE
+        }
         raiseCurtain()
         curtain.animate().alpha(0f).setDuration(900).setInterpolator(DecelerateInterpolator())
             .withEndAction { curtain.visibility = View.GONE }.start()

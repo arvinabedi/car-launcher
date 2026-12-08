@@ -7,10 +7,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.media.MediaMetadata
 import android.media.session.MediaSessionManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.os.StatFs
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -27,7 +30,18 @@ import java.util.zip.ZipFile
  * in the Bluetooth app's own code (read once, then remembered until that app updates).
  */
 object Casts {
-    class Song(val title: String, val artist: String, val playing: Boolean, val action: String)
+    data class Song(val title: String, val artist: String, val playing: Boolean, val action: String)
+
+    /**
+     * Topway (TW) units, like the Allwinner T3 ones: their Bluetooth stack sends the phone's song under this name on
+     * every song change, with no play state. The first answer after the phone connects can be empty. Found in
+     * DriveDeck (github.com/unofficialmohit/drive-deck-car-launcher-app), which reads it on such a unit.
+     */
+    private const val TOPWAY = "com.android.getelementattrrsp"
+    private const val SINK_PLAYING = "android.bluetooth.a2dp-sink.profile.action.PLAYING_STATE_CHANGED"
+    private const val SINK_CONNECTION = "android.bluetooth.a2dp-sink.profile.action.CONNECTION_STATE_CHANGED"
+    private const val ACL_CONNECTED = "android.bluetooth.device.action.ACL_CONNECTED"
+    private const val EXTRA_STATE = "android.bluetooth.profile.extra.STATE"
 
     var song: Song? = null
         private set
@@ -44,6 +58,10 @@ object Casts {
     private val worker = Executors.newSingleThreadExecutor()
 
     private val KNOWN = listOf(
+        TOPWAY,
+        SINK_PLAYING, // the phone's audio started or stopped (10 = playing, 11 = not)
+        ACL_CONNECTED, // a Bluetooth device connected: for music when the car starts
+        SINK_CONNECTION,
         "android.bluetooth.avrcp-controller.profile.action.TRACK_EVENT", // Android 6-7's own Bluetooth music
         "com.android.music.metachanged",
         "com.android.music.playstatechanged",
@@ -66,6 +84,10 @@ object Casts {
     fun start(ctx: Context) {
         if (started) return
         started = true
+        appContext = ctx.applicationContext
+        val prefs = ctx.dashPrefs()
+        saved = prefs.getString("tw_title", null)?.let { Song(it, prefs.getString("tw_artist", "").orEmpty(), true, TOPWAY) }
+        if (saved != null) watchAudio()
         register(ctx, receiver, KNOWN)
         worker.execute {
             val names = try { discover(ctx) } catch (e: Throwable) { emptyList() }
@@ -97,9 +119,73 @@ object Casts {
         }
         heard.addFirst("$action  ${describe(extras)}")
         while (heard.size > 8) heard.removeLast()
+        when {
+            action == TOPWAY -> AutoPlay.phoneHere("Topway's song broadcast")
+            action == ACL_CONNECTED -> AutoPlay.phoneHere("Bluetooth connected")
+            action == SINK_CONNECTION && intent.getIntExtra(EXTRA_STATE, -1) == 2 -> AutoPlay.phoneHere("Bluetooth audio connected")
+        }
+        if (action == ACL_CONNECTED || action == SINK_CONNECTION) return
+        if (action == SINK_PLAYING) {
+            val s = song ?: return
+            val playing = intent.getIntExtra(EXTRA_STATE, -1) == 10
+            if (playing != s.playing) {
+                song = s.copy(playing = playing)
+                MediaHub.changed()
+            }
+            return
+        }
         val next = songOf(action, extras) ?: return
-        song = if (next.title.isEmpty()) null else next
+        if (action == TOPWAY) {
+            if (next.title.isEmpty()) return // the phone's first, empty answer: keep what shows
+            song = next.copy(playing = musicActive())
+            saved = null
+            appContext?.dashPrefs()?.edit()?.putString("tw_title", next.title)?.putString("tw_artist", next.artist)?.apply()
+            watchAudio()
+        } else {
+            song = if (next.title.isEmpty()) null else next
+        }
         MediaHub.changed()
+    }
+
+    private var appContext: Context? = null
+
+    /** The last Topway song, from before Dash restarted: shown once music plays, until the unit names a song. */
+    private var saved: Song? = null
+    private var waited = 0
+
+    /** Topway sends no play state, so it is read from the audio actually playing, once a second while needed. */
+    private val audioWatch = object : Runnable {
+        override fun run() {
+            val playing = musicActive()
+            val s = song
+            when {
+                s != null && s.action == TOPWAY -> if (playing != s.playing) {
+                    song = s.copy(playing = playing)
+                    MediaHub.changed()
+                }
+                s == null && saved != null -> if (playing) {
+                    song = saved
+                    saved = null
+                    MediaHub.changed()
+                } else if (++waited > 600) {
+                    saved = null // ten minutes without music: stop looking
+                    return
+                }
+                else -> return
+            }
+            main.postDelayed(this, 1000)
+        }
+    }
+
+    private fun watchAudio() {
+        main.removeCallbacks(audioWatch)
+        main.postDelayed(audioWatch, 1000)
+    }
+
+    fun musicActive(): Boolean = try {
+        (appContext?.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager)?.isMusicActive == true
+    } catch (e: Exception) {
+        false
     }
 
     private val TITLE_KEY = Regex("title|track|song|name|id3", RegexOption.IGNORE_CASE)
@@ -304,6 +390,7 @@ object MusicCheck {
         }
         out += "Broadcasts heard (listening for ${Casts.listening}):" + if (Casts.heard.isEmpty()) " none yet" else ""
         Casts.heard.forEach { out += "   $it" }
+        out += AutoPlay.lines(ctx)
         return out
     }
 
@@ -344,6 +431,28 @@ object MusicCheck {
         val found = Casts.found
         out += "Broadcast names found in their code: ${found.size}" + if (found.isEmpty()) "" else ":"
         found.take(24).forEach { out += "   $it" }
+
+        // For Android Auto: an app made for the unit that links the phone, and whether its USB port can run one.
+        val linkWords = Regex("link|carplay|autokit|easyconn|headunit|android ?auto|gearhead|mirror|projection", RegexOption.IGNORE_CASE)
+        val linkApps = apps.map { it.packageName to MediaHub.appLabel(ctx, it.packageName) }
+            .filter { (pkg, label) -> pkg != ctx.packageName && linkWords.containsMatchIn(pkg + " " + label) }
+        out += "Phone-link apps: " + if (linkApps.isEmpty()) "none" else linkApps.take(10).joinToString(", ") { (pkg, label) -> "$label ($pkg)" }
+        out += "USB: host " + (if (pm.hasSystemFeature(PackageManager.FEATURE_USB_HOST)) "yes" else "no") +
+            ", accessory " + (if (pm.hasSystemFeature(PackageManager.FEATURE_USB_ACCESSORY)) "yes" else "no")
+        props.filter { Regex("\\.link\\]|carplay|zlink|androidauto", RegexOption.IGNORE_CASE).containsMatchIn(it) }.take(4).forEach { out += "   $it" }
+
+        // For the slow maps: what starts with the unit and stays around, and how full the storage is.
+        val data = StatFs(Environment.getDataDirectory().path)
+        out += "Storage: %.1f GB free of %.1f GB".format(data.availableBytes / 1e9, data.totalBytes / 1e9)
+        val boot = try {
+            @Suppress("DEPRECATION")
+            pm.queryBroadcastReceivers(Intent(Intent.ACTION_BOOT_COMPLETED), 0).map { it.activityInfo.packageName }.distinct()
+                .filter { it != ctx.packageName && it != "android" }
+        } catch (e: Exception) {
+            emptyList()
+        }
+        out += "Start with the unit (${boot.size}):"
+        boot.chunked(3).take(20).forEach { row -> out += "   " + row.joinToString(",  ") { "${MediaHub.appLabel(ctx, it) ?: "?"} ($it)" } }
 
         val words = Regex("title|artist|song|music|id3|track|album", RegexOption.IGNORE_CASE)
         val settings = settingsMatching(ctx, words)

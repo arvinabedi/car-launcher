@@ -64,6 +64,7 @@ class MainActivity : Activity(), HomeUi.Actions {
                     handler.removeCallbacks(raiseCurtain)
                     if (screenOffAt > 0L && SystemClock.elapsedRealtime() - screenOffAt >= LONG_OFF_MS) {
                         introPending = true
+                        AutoPlay.arm(this@MainActivity)
                         if (resumed) {
                             playIntro()
                         } else {
@@ -105,6 +106,7 @@ class MainActivity : Activity(), HomeUi.Actions {
         if (!bootIntroDone && SystemClock.elapsedRealtime() < BOOT_WINDOW_MS) {
             bootIntroDone = true
             introPending = true
+            AutoPlay.arm(this)
         }
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)

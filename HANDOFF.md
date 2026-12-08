@@ -1,15 +1,18 @@
 # Handoff: Dash and the car head unit
 
-You're taking over from a Claude session on a Windows PC. You're now on the user's Mac, in the car, with the
-head unit reachable over ADB. Read this, then `README.md`, then the code. Keep replies short; the user prefers
-results over narration.
+You're taking over from a Claude session on a Windows PC. You may be on the user's Mac in the car, but ADB to the
+head unit does not work (see below): Dash's check screen replaces it, and the user photographs it. Read this, then
+`README.md`, then the code. Keep replies short; the user prefers results over narration.
 
 ## The setup
 
 - **Head unit:** a cheap, generic "basic" Android head unit. The vendor UI is bad, and maps take about 2 minutes
-  to open and then stutter. It has its own Bluetooth app that music plays through; that app shows the song and
-  artist but never the cover. The model, chipset, real Android version and screen size are **not known yet**.
-  Find them first (see "First steps").
+  to open and then stutter (no maps app since a factory reset in December 2026). It has its own Bluetooth app that music plays through; that app shows the song and
+  artist but never the cover. From the check screen (2026-12-08): a **Topway** ("TW") unit, Allwinner T3 p1
+  (`sun8iw11p1`, board `exdroid`). It claims Android 12 but is **SDK 27, really Android 8.1**. Screen **1024×600 at
+  160 dpi**, **983 MB RAM**. Vendor apps: `com.tw.bt` (Bluetooth, the Bluetooth button's app), `com.tw.music`,
+  `com.tw.service`, `com.tw.core`, `com.dofun.variety` (a theme switcher with an ongoing notification). The same
+  unit is reported in [TheCarLauncher#110](https://github.com/LazarC11/TheCarLauncher/issues/110).
 - **Phone:** Android. Android Auto runs on the phone.
 - **Mac:** has Homebrew, `android-platform-tools` (adb) and `scrcpy`. The head unit and the Mac are on the same
   WiFi.
@@ -18,6 +21,13 @@ results over narration.
   said "Nothing playing" while the vendor's Bluetooth app showed the song. "Nothing playing" (not "Music info is
   off") means notification access was granted, so the Bluetooth app had no media session with a song and no
   notification Dash accepted. 1.4 adds more ways in and the check screen (hold the music card) to find out which.
+- **2026-12-08, check-screen photo with 1.4:** still "Nothing playing". No media session, no Bluetooth media
+  service, no song notification, no broadcast heard. The Bluetooth app's code only named
+  `com.txznet.launcher.btmusic.action.recv/send` (TXZ voice assistant). The fix came from
+  [DriveDeck](https://github.com/unofficialmohit/drive-deck-car-launcher-app), tested on a Topway unit: Topway's
+  Bluetooth stack sends `com.android.getelementattrrsp` with the phone's title/artist/album on every song change.
+  Dash 1.5 reads it. **ADB:** `init.svc.adbd` stopped, `ro.adb.secure=1`, no `*.adb.tcp.port`, and Android 8.1 has
+  no wireless debugging, which explains why `adb connect` never worked. Don't plan on adb.
 
 ## Ground rules from the user
 
@@ -30,12 +40,14 @@ results over narration.
 - **Ask first** before anything paid (e.g. buying Headunit Reloaded).
 - **Don't build a demo music-player app** for screenshots; the user turned that down.
 - **Git:** this repo is the user's personal private repo `arvinabedi/car-launcher`. Commit to `main` and push
-  once a change works on the unit. Never push it anywhere company-related.
+  once a change works on the unit, and only when the user says so (2026-12-08: "Don't push it till i tell you
+  to"). Never push it anywhere company-related.
 
 ## What exists: Dash (this repo)
 
 A home-screen app (`app.dash.home`), about 390 KB, designed at 1280×720 and scaled to the screen with
-`s = min(w/1280, h/720)`.
+`s = min(w/1280, h/720)`. At the unit's 1024×600 that is 0.8; checked on the emulator with `wm size 1024x600`, and
+everything fits.
 
 - **Home:** date with the weather beside it, a big thin clock with a seconds line, a line with heading and trip
   (`NE 42°  ·  12.4 KM  ·  0:23`), and GPS speed in km/h with a 0–180 bar ("—" until GPS has a fix).
@@ -81,82 +93,83 @@ A home-screen app (`app.dash.home`), about 390 KB, designed at 1280×720 and sca
   3. a notification: from the Bluetooth button's app, any Bluetooth-looking app (ongoing), or any playback/media
      notification. Title = song, text = artist; if the title is just the app's name, text = song and subtext =
      artist; "Connected to …" lines are skipped (`MediaHub.songFrom`);
-  4. broadcasts (`Casts` in `MusicCheck.kt`): the common `…metachanged` names, Android 6-7's AVRCP
-     `TRACK_EVENT`, and names found by scanning the Bluetooth-looking apps' code (classes*.dex, else
-     oat/<isa>/*.vdex|odex) for dotted strings with music words, cached until the app updates. A song is read
-     from a MediaMetadata in the extras or keys like title/track/song + artist/singer.
-  With 3 and 4 the buttons send media keys, as a steering wheel would.
+  4. broadcasts (`Casts` in `MusicCheck.kt`): Topway's `com.android.getelementattrrsp` (1.5), the common
+     `…metachanged` names, Android 6-7's AVRCP `TRACK_EVENT`, and names found by scanning the Bluetooth-looking
+     apps' code (classes*.dex, else oat/<isa>/*.vdex|odex) for dotted strings with music words, cached until the
+     app updates. A song is read from a MediaMetadata in the extras or keys like title/track/song + artist/singer.
+     Topway specifics: an empty answer (right after the phone connects) is ignored. There is no play state, so it
+     is read from `AudioManager.isMusicActive` once a second while a Topway song shows (also from
+     `a2dp-sink…PLAYING_STATE_CHANGED`, 10 = playing). The last Topway song is saved (prefs `tw_title`/`tw_artist`)
+     and shown after a Dash restart once music plays, for up to 10 minutes, until the unit names a song. The
+     name may first appear only after a song change.
+  With 3 and 4 the buttons send media keys, as a steering wheel would. For a broadcast song, play/pause sends an
+  explicit PLAY or PAUSE chosen by `isMusicActive`, never a blind toggle. Whether `com.tw.bt` takes media keys is
+  not known yet; DriveDeck says it works.
 - **Check screen** (hold the music card, `MusicCheck.build`): song now and its source, access state, media
   sessions, media services, notifications showing, broadcasts heard, unit model/Android/RAM/low-memory flag, ADB
   state and IP, Bluetooth-looking and music-looking apps, their widgets, broadcast names found in their code,
-  Settings and system properties with music words. Buttons: allow music info, app info (Android 13+: ⋮ → Allow
+  Settings and system properties with music words; since 1.5 also phone-link apps, USB host/accessory, free
+  storage, and the apps that start with the unit (BOOT_COMPLETED receivers). Buttons: allow music info, app info (Android 13+: ⋮ → Allow
   restricted settings for apps installed from a file), choose the Bluetooth app. The user photographs it.
-- **Dock:** Maps, Music, Bluetooth, Phone, Apps, Settings. Hold Maps, Music, Bluetooth or Phone to choose their
-  app. Bluetooth falls back to the installed app whose name looks like Bluetooth or "BT". Hold Settings to open
-  the home-app chooser.
+- **Music when the car starts** (1.5, `AutoPlay.kt`): on boot (first 10 minutes) or a wake after 60+ s off,
+  Dash watches for the phone for 2 minutes. On the first sign of it (Topway's song broadcast, even an empty one,
+  `ACL_CONNECTED`, or A2DP sink connected), it waits 5 s, then presses play once unless `isMusicActive`. Without a
+  sign nothing is pressed, so the radio or a USB player never starts by surprise. On by default; hold the play
+  button to toggle it (prefs `auto_play`; the card's label says which for 2.6 s). The check screen logs the last
+  steps. Tested on the emulator (sleep 63 s, wake, Topway broadcast → "pressed play"); not yet on the unit.
+- **Dock:** Bluetooth, Phone, Apps, Settings (the user had Maps and Music removed on 2026-12-09; the unit has no
+  maps app since its factory reset). Hold Bluetooth or Phone to choose their app. Bluetooth falls back to the
+  installed app whose name looks like Bluetooth or "BT". Hold Settings to open the home-app chooser. Tapping the
+  music card with nothing playing opens the Bluetooth app.
+- **Dropped on 2026-12-09, at the user's word:** a next-turn line from navigation notifications and a Home/Work
+  "take me" panel ("Forget nav"). Don't bring them back unasked.
 - **Code:** `Theme.kt` (palette, fonts, sky, small view helpers), `HomeUi.kt` (layout and ticking),
-  `Apps.kt` (slots, launching, app list), `Media.kt` (media sessions and cover lookup), `Speed.kt` (GPS),
-  `AppDrawer.kt` (app grid and chooser), `MainActivity.kt`.
+  `Apps.kt` (slots, launching, app list), `Media.kt` (media sessions and cover lookup), `MusicCheck.kt`
+  (broadcasts and the check screen), `AutoPlay.kt`, `Speed.kt` (GPS), `AppDrawer.kt` (app grid and chooser),
+  `MainActivity.kt`.
 - **Design reference:** the Claude Design canvas https://claude.ai/artifact/5DEMwhX7roFDckGvqjPJJy. Board
   "MainV3" is what was built; "Main" is v1.
-- **Tested only on a 1280×720 emulator** on the Windows PC. It has never run on the real unit.
+- **Tested on the emulator** at 1280×720 and 1024×600, Topway song via `am broadcast -a
+  com.android.getelementattrrsp --es title … --es artist …`. The unit ran 1.3 and 1.4. On 1.5 these are still
+  untested: the Topway song on the real unit, the media keys reaching `com.tw.bt`, and the restore of the saved
+  song (the emulator runs without audio, so `isMusicActive` stays false).
 
-## First steps in the car
+## Installing on the unit
 
-```sh
-adb connect <unit-ip>:5555        # wireless debugging / ADB over network must be on in the unit's developer options
-adb shell getprop ro.product.model; adb shell getprop ro.board.platform
-adb shell getprop ro.build.version.release; adb shell getprop ro.build.version.sdk   # cheap units often fake the version; trust sdk
-adb shell wm size; adb shell wm density
-adb shell cat /proc/meminfo | head -3; adb shell nproc
-adb shell pm list packages | grep -iE 'bt|bluetooth|music|link|carplay|autokit|easyconn|launcher|canbus'
-```
-
-Install and set up Dash. The APK is on the repo's latest release (`gh release download --repo arvinabedi/car-launcher`):
-
-```sh
-adb install -r app-release.apk
-adb shell cmd package set-home-activity app.dash.home/.MainActivity     # or press Home and pick Dash → Always
-adb shell cmd notification allow_listener app.dash.home/app.dash.home.MediaListener
-adb shell pm grant app.dash.home android.permission.ACCESS_FINE_LOCATION
-```
-
-Then check the result with `scrcpy` or `adb exec-out screencap -p > shot.png`. Look at it at the unit's real
-resolution, not 1280×720.
+No adb (see above). The user installs the APK from the repo's latest release on the unit itself (or from a USB
+stick), over the old one; it's signed with the same key. Then: press Home → Dash → Always, tap the music card to
+allow music info, and allow location.
 
 ## Open work, in the user's order of interest
 
-1. **Song and cover from the Bluetooth app.** Start from the user's photo of the check screen (hold the music
-   card while music plays). It shows which source has the song, or what the Bluetooth app does instead: a
-   notification laid out differently, a broadcast with odd extras, a widget, Settings keys. Wire whichever it is
-   into `MediaHub`/`Casts`. If adb works by then, also run `adb shell dumpsys media_session` and
-   `adb shell dumpsys notification --noredact | grep -E 'NotificationRecord|android.title|android.text'`.
-   - If the Bluetooth app has a media session with the title in its metadata, Dash uses that. Check the cover
-     appears; the lookup needs internet, e.g. a phone hotspot.
-   - If it has no session but a notification with the song, Dash uses the notification. Check that title and
-     artist land the right way round, and that prev/play/next (media keys) reach the Bluetooth app. If the
-     notification is laid out differently (e.g. the app's name as title and "Artist - Song" as text), adjust
-     `MediaHub.songFrom`.
-   - If Dash finds the wrong app, hold the Bluetooth button and choose the right one; the fallback follows it.
-   - Tested only on the emulator, with test notifications posted by the shell.
+1. **Song from the Bluetooth app (1.5, Topway broadcast).** Ask the user to skip a song once with 1.5. If the card
+   still says "Nothing playing", the check screen's "Broadcasts heard" lines show what Topway actually sent and
+   with which extras; adjust `Casts.songOf` to those keys. Also check that the cover lookup runs (it needs
+   internet, e.g. a phone hotspot), that play/pause/next reach `com.tw.bt` as media keys, and that the play icon
+   follows the music. If media keys don't reach it: `com.tw.bt` has an exported `.ATBluetoothReceiver`, but its
+   actions aren't known.
 2. **Android Auto** (low priority: the user dropped the card). Open Headunit failed for the user over both USB
-   and WiFi, reason unknown.
-   - Get its log: Settings → Advanced → Debug → Verbose, reproduce, then Export.
+   and WiFi, reason unknown. Start from the 1.5 check screen's "Phone-link apps" and "USB" lines.
+   - Get Open Headunit's log: Settings → Advanced → Debug → Verbose, reproduce, then Export.
    - On the phone, Android Auto 17.4+ needs Android Auto's developer settings (tap the version 10 times) →
      "Start head unit server" for wireless.
-   - Check whether the unit already ships a phone-link app (ZLink, TLink, Carlink, AutoKit, EasyConnection); some
-     do wired Android Auto.
-   - Headunit Reloaded is the paid alternative; ask before buying it.
-   - Once one works, make sure Dash's Android Auto card opens it.
-3. **Slow, janky maps.** Measure before changing anything: `dumpsys meminfo`, `top -n 1`, free storage, and what
-   runs at boot. Then propose a debloat list for the user to approve. Animation scales can go down
-   (`settings put global window_animation_scale 0.5`, same for `transition_animation_scale` and
-   `animator_duration_scale`). A lighter maps app is an option if the unit is simply too weak.
-4. **Dash on the real screen:** fix anything that looks off at the unit's resolution and density.
+   - Headunit Reloaded is the paid alternative (it has a trial); ask before buying it.
+   - Once one works, it opens from Apps (the user wants no big card back).
+3. **A slow unit.** Maps took about 2 minutes to open before the factory reset; the likely cause is 983 MB of RAM.
+   There is no maps app now. If the user wants it snappier, start from the 1.5 check screen's "Start with the
+   unit" list and free storage, then propose a disable list for the user to approve. Without adb they disable by
+   hand in Settings → Apps → Disable, which is reversible like `pm disable-user`; the never-disable list above
+   still applies. `com.dofun.variety` (theme switcher, ongoing) is a likely candidate once Dash is home. The user
+   can set the animation scales to 0.5 in Developer options. If a maps app comes back, Organic Maps runs on
+   Android 5+ without Google services; Google Maps stopped releasing for Android 8.1 in August 2025.
+4. **Not picked** (offered 2026-12-08/09; don't push them): volume by swiping the card (Topway takes
+   `Intent("com.unisound.unicar.broadcast.action").setPackage("com.tw.service").putExtra("type",
+   "volumeup"|"volumedown")`, 3 MCU steps per press, from DriveDeck's `TopwayVolume.kt`), and weather drawn
+   into the sky.
 5. **GPS extras on a real drive:** check the heading follows the road, the trip distance looks right, and the
    sky switches near the real sunrise and sunset.
-6. **Start-up moment on the unit:** find out whether the unit powers down or sleeps with the ignition (does
-   `adb shell cat /proc/uptime` reset after a night?), and check the fade plays once when the car starts.
+6. **Start-up moment on the unit:** find out whether the unit powers down or sleeps with the ignition (without adb:
+   does the fade play when the car starts?), and check it plays only once.
 
 ## Building on the Mac
 
@@ -164,6 +177,6 @@ You need JDK 17 and the Android SDK, with `local.properties` containing `sdk.dir
 `./gradlew assembleRelease`.
 
 The release signing key (`app/dash.jks` plus `keystore.properties`) is **only on the Windows PC**, not in git.
-Without it, builds are signed with the debug key and can't install over the released APK. Run
-`adb uninstall app.dash.home` first; this loses the chosen apps. If the user wants Mac builds to update the
+Without it, builds are signed with the debug key and can't install over the released APK. Uninstall Dash on the
+unit first; this loses the chosen apps. If the user wants Mac builds to update the
 installed app, ask them to copy those two files over from the PC.

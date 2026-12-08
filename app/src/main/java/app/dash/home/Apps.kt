@@ -10,8 +10,6 @@ import android.net.Uri
 
 /** The buttons whose app can be chosen by holding them. */
 enum class Slot(val key: String, val title: String) {
-    MAPS("slot_maps", "Maps"),
-    MUSIC("slot_music", "Music"),
     BLUETOOTH("slot_bluetooth", "Bluetooth"),
     PHONE("slot_phone", "Phone"),
 }
@@ -26,8 +24,6 @@ object Apps {
         val saved = prefs(context).getString(slot.key, null)?.let { ComponentName.unflattenFromString(it) }
         if (saved != null && launch(context, saved)) return true
         val fallback: Intent? = when (slot) {
-            Slot.MAPS -> Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?z=15"))
-            Slot.MUSIC -> Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MUSIC)
             Slot.BLUETOOTH -> findBluetoothApp(context)
             Slot.PHONE -> Intent(Intent.ACTION_DIAL)
         }
