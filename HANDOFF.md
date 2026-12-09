@@ -135,7 +135,14 @@ everything fits.
      with a title alone (`ArtLookup`) takes a cover and an artist only when Deezer's and Apple's first song with that
      title name the same artist, or the one service that answers has the title by one artist only ("Delam Tange":
      Majid Razavi vs Ashvan, none shown; "Blinding Lights": The Weeknd). The check screen's "Cover lookup" line
-     shows each service's answer, which tells whether the unit can reach them from its network. The first title
+     shows each service's answer, which tells whether the unit can reach them from its network.
+     1.9 on the unit (2026-12-09, "Khaak"): the stock home screen shows the title alone too ("KHAAK"), so the
+     artist never reaches the main channel; only channel 8 has it, which stays shut. Online, "Khaak" tops both
+     Deezer and Apple as Fereidoon Foroughi, but Behzad Leito, Sattar and Ziba Shirazi have songs by that name:
+     the agreement rule can still name the wrong singer (asked the user which it was). Last real path: com.tw.bt's
+     TXZ music pair (`com.txznet.launcher.btmusic.action.send/recv`), never heard unasked; 1.11 lists the short
+     lowercase names in com.tw.bt's code (like `bluetooth.contact`, the `action` value of its contacts message) to
+     find the request it answers with the song. The first title
      is also a sign of the phone for auto-play, as are its contacts syncing (`com.unisound.intent.action.SYNC_CONTACTS`,
      `com.aispeech.action.CONTACTS_SYNC_SUCCESS`, `com.txznet.launcher.call.action.recv`, all heard on the unit) and
      `com.android.bt.connected`; `com.android.bt.disconnected` clears the song. The channel is opened behind a

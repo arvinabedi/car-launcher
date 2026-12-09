@@ -81,6 +81,13 @@ object Casts {
         val apps: List<String>, val names: List<String>, val props: List<String>, val uris: List<String>, val marks: List<String>,
         /** Per app, its names about music or Bluetooth: "package|name|name". */
         val byApp: List<String>,
+        /**
+         * Short lowercase names in the Bluetooth app's code with music or Bluetooth words, like "bluetooth.contact":
+         * the values its voice-assistant messages carry (seen on the unit: com.txznet.launcher.call.action.recv with
+         * action="bluetooth.contact"). Its TXZ music pair (btmusic.action.send/recv) may answer with the artist when
+         * asked with the right one.
+         */
+        val words: List<String> = emptyList(),
     )
 
     /** Words that make a name worth showing: music, songs, Bluetooth. */
@@ -483,13 +490,16 @@ object Casts {
         "unisound" to "Unisound", "aispeech" to "AISpeech",
         "com.tw.music" to "names com.tw.music", "com.tw.bt" to "names com.tw.bt", "com.tw.core" to "names com.tw.core",
     )
-    private const val SCAN_VERSION = "4"
+    private const val SCAN_VERSION = "5"
+    private val SHORT = Regex("^[a-z][a-z0-9_]*(\\.[a-z0-9_]+){1,3}$")
+    private val SHORT_WORDS = Regex("music|id3|song|title|artist|singer|album|play|track|bluetooth|contact|info|status|btm")
 
     private class Sink {
         val names = LinkedHashSet<String>()
         val props = LinkedHashSet<String>()
         val uris = LinkedHashSet<String>()
         val marks = LinkedHashSet<String>()
+        val words = LinkedHashSet<String>()
     }
 
     private fun discover(ctx: Context): Scan {
@@ -527,16 +537,18 @@ object Casts {
         val prefs = ctx.dashPrefs()
         fun saved(name: String) = prefs.getString(name, "").orEmpty().split('\n').filter { it.isNotEmpty() }
         if (prefs.getString("cast_scan", null) == key) {
-            return Scan(apps.map { it.packageName }, saved("cast_actions"), saved("cast_props"), saved("cast_uris"), saved("cast_marks"), saved("cast_byapp"))
+            return Scan(apps.map { it.packageName }, saved("cast_actions"), saved("cast_props"), saved("cast_uris"), saved("cast_marks"), saved("cast_byapp"), saved("cast_words"))
         }
         val names = LinkedHashSet<String>()
         val props = LinkedHashSet<String>()
         val uris = LinkedHashSet<String>()
         val marks = ArrayList<String>()
         val byApp = ArrayList<String>()
+        var words = emptyList<String>()
         for (app in apps) {
             val sink = Sink()
             scanApp(app, sink)
+            if (app.packageName == bt) words = sink.words.take(60)
             names += sink.names
             props += sink.props
             uris += sink.uris
@@ -546,13 +558,14 @@ object Casts {
         }
         // Names about music or Bluetooth first, so the cap never drops them.
         val actions = names.sortedBy { if (WORDS.containsMatchIn(it)) 0 else 1 }.take(600)
-        val found = Scan(apps.map { it.packageName }, actions, props.take(200), uris.take(40), marks, byApp)
+        val found = Scan(apps.map { it.packageName }, actions, props.take(200), uris.take(40), marks, byApp, words)
         prefs.edit().putString("cast_scan", key)
             .putString("cast_actions", found.names.joinToString("\n"))
             .putString("cast_props", found.props.joinToString("\n"))
             .putString("cast_uris", found.uris.joinToString("\n"))
             .putString("cast_marks", found.marks.joinToString("\n"))
             .putString("cast_byapp", found.byApp.joinToString("\n"))
+            .putString("cast_words", found.words.joinToString("\n"))
             .apply()
         return found
     }
@@ -614,6 +627,9 @@ object Casts {
         }
         s = s.trim('-', '.', '_', '/', ':')
         if ('/' in s || ':' in s) return
+        if (s.length in 6..50 && SHORT.matches(s) && SHORT_WORDS.containsMatchIn(s) && SKIP.none { s.startsWith(it) } &&
+            s.substringAfterLast('.') !in FILE_END
+        ) into.words += s
         if (s.length in 7..80 && PROP.matches(s)) {
             into.props += s
             return
@@ -749,6 +765,10 @@ object MusicCheck {
             val parts = line.split('|')
             out += "   ${parts[0]}:"
             parts.drop(1).forEach { out += "      $it" }
+        }
+        if (scan.words.isNotEmpty()) {
+            out += "Short names in the Bluetooth app's code (${scan.words.size}):"
+            scan.words.chunked(4).forEach { out += "   " + it.joinToString(",  ") }
         }
         // What the home screen and the Bluetooth app say in their manifest they take in, of those names.
         for (pkg in (home + listOfNotNull(bt)).distinct()) {
