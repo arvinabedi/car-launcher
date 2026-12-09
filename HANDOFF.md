@@ -69,6 +69,11 @@ everything fits.
   position it falls back to fixed hours. The sky is drawn once into a cached bitmap and repainted only when the
   scene or the moon changes. At night a 22 % dark layer sits over the home screen (`Palette.NIGHT_DIM`), and every
   3–8 minutes a faint shooting star crosses the upper sky (`StreakView`, under a second, only while Dash shows).
+  1.9 (2026-12-09, user: the time of day "doesn't work" on the unit): the day sky was dark slate with a pale sun,
+  which reads as night with a moon on the car screen, so day is now a soft blue sky with a warm sun. If the unit's
+  time zone is more than 3 h from the one the longitude suggests (a head unit left on China's zone or UTC with
+  the clock set by hand), the sun is read from the clock's face (`Sky.sunTime`). The check screen's "Sky:" line
+  shows the scene, the sun's height, the position and the time zone.
 - **Position** (`Place` in `Speed.kt`): stored rounded to ~100 m in the app's prefs, updated after 5 km, seeded
   from the last known location. Used for the sky and the weather only.
 - **Weather** (`Weather.kt`): Open-Meteo, free, no key, position rounded to ~1 km, checked at most every 30

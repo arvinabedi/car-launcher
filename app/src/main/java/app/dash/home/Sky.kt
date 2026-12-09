@@ -1,6 +1,9 @@
 package app.dash.home
 
+import java.util.Calendar
+import java.util.TimeZone
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -40,13 +43,45 @@ object Sky {
      */
     fun scene(ms: Long, lat: Double?, lon: Double?, hour: Int): Scene {
         if (lat == null || lon == null) return Scenes.forHour(hour)
-        val (alt, rising) = sun(ms, lat, lon)
+        val (alt, rising) = sun(sunTime(ms, lon), lat, lon)
         return when {
             alt >= 8.0 -> Scenes.day
             alt <= -6.0 -> Scenes.night
             rising -> Scenes.dawn
             else -> Scenes.dusk
         }
+    }
+
+    /**
+     * The moment the sun is read for. Head units often keep a wrong time zone (China's, or UTC) and have their clock
+     * set by hand until it reads right, which leaves the real time hours off. When the zone is more than 3 hours from
+     * the one the car's longitude suggests, the clock's face is taken as true local time instead.
+     */
+    fun sunTime(ms: Long, lon: Double): Long {
+        val zone = TimeZone.getDefault().getOffset(ms).toLong()
+        val solar = (lon / 15.0 * 3_600_000.0).toLong()
+        return if (abs(zone - solar) > 3 * 3_600_000L) ms + zone - solar else ms
+    }
+
+    private fun name(s: Scene) = when (s) {
+        Scenes.day -> "day"
+        Scenes.night -> "night"
+        Scenes.dawn -> "dawn"
+        else -> "dusk"
+    }
+
+    /** For the check screen: what the sky shows now and why. */
+    fun status(ms: Long, lat: Double?, lon: Double?): String {
+        val tz = TimeZone.getDefault()
+        val off = tz.getOffset(ms) / 60_000
+        val zone = "${tz.id} (UTC${if (off < 0) "-" else "+"}${abs(off) / 60}:${"%02d".format(abs(off) % 60)})"
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        if (lat == null || lon == null) return "Sky: ${name(scene(ms, null, null, hour))} by the hour, no position yet;  time zone $zone"
+        val t = sunTime(ms, lon)
+        val (alt, rising) = sun(t, lat, lon)
+        return "Sky: ${name(scene(ms, lat, lon, hour))}, sun ${alt.toInt()}° ${if (rising) "rising" else "setting"};  " +
+            "position ${"%.2f, %.2f".format(lat, lon)};  time zone $zone" +
+            if (t != ms) " (doesn't fit the position: the clock's face is used)" else ""
     }
 
     /** How far the moon is through its month: 0 new, 0.25 first quarter, 0.5 full, 0.75 last quarter. */

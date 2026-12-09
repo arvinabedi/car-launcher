@@ -251,10 +251,13 @@ object Scenes {
         intArrayOf(argb(0xFF261F30), argb(0xFF19161F), argb(0xFF100E15), argb(0xFF07070B)),
         argb(0x40E0A98C), Body(470f, 398f, 30f, argb(0xFFF4C9A0), argb(0x40F4C9A0)), 0.35f
     )
+    // Day reads as day on a car screen in daylight: a soft blue sky and a warm sun. The first day sky, dark slate
+    // with a pale sun, looked like night with a moon on the unit (user, 2026-12-09). The near ridges stay dark
+    // under the dock and the cards.
     val day = Scene(
-        argb(0xFF0F1722), argb(0xFF2B3948), argb(0x2E9FB6CC),
-        intArrayOf(argb(0xFF202A36), argb(0xFF161E28), argb(0xFF0F141B), argb(0xFF080B0F)),
-        argb(0x2EC9D6E3), Body(600f, 330f, 16f, argb(0xFFF2EBDD), argb(0x33F2EBDD)), 0f
+        argb(0xFF1A2E45), argb(0xFF6283A1), argb(0x4DD3E3F0),
+        intArrayOf(argb(0xFF425870), argb(0xFF2E4054), argb(0xFF1C2836), argb(0xFF0C121A)),
+        argb(0x4DEAF1F7), Body(600f, 300f, 20f, argb(0xFFFFF7E6), argb(0x66FFF1D6)), 0f
     )
     val dusk = Scene(
         argb(0xFF120A0F), argb(0xFF4C2517), argb(0x4DFF7A3D),
