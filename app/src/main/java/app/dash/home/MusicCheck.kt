@@ -645,6 +645,7 @@ object MusicCheck {
         val np = MediaHub.now
         out += "SONG NOW: " + (np?.let { "\"${it.title}\" – ${it.artist}   (from ${MediaHub.from})" } ?: "none")
         out += Mcu.lines()
+        out += "Cover lookup: ${ArtLookup.status}"
         out += "Music info access: " + when {
             MediaHub.access && MediaHub.listening -> "allowed, connected"
             MediaHub.access -> "allowed, not connected yet"

@@ -13,8 +13,8 @@ android {
         applicationId = "app.dash.home"
         minSdk = 23
         targetSdk = 35
-        versionCode = 10
-        versionName = "1.9"
+        versionCode = 11
+        versionName = "1.10"
     }
 
     // The signing key stays out of git: app/dash.jks plus keystore.properties in the project folder.

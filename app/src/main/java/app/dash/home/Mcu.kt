@@ -23,7 +23,13 @@ object Mcu {
     private const val SOURCE = 0x0301
     private const val APP = 0x9e00
     private const val BT = 8
-    private val IDS = shortArrayOf(SOURCE.toShort(), 0x0302, APP.toShort(), DISPLAY.toShort())
+    private val NARROW = shortArrayOf(SOURCE.toShort(), 0x0302, APP.toShort(), DISPLAY.toShort())
+
+    /**
+     * Also the rest of the apps' messages (0x9e00-0x9e1f) and the display's (0x9f00-0x9f1f), only listened to: the
+     * title comes on 0x9f00, and the artist may come on one of these. Every message here reaches every listener.
+     */
+    private val WIDE = (listOf(SOURCE, 0x0302) + (0x9e00..0x9e1f) + (0x9f00..0x9f1f)).map { it.toShort() }.toShortArray()
 
     const val PLAY_PAUSE = 1
     const val NEXT = 3
@@ -45,6 +51,9 @@ object Mcu {
     private var util: Any? = null
     private var cls: Class<*>? = null
     private val heard = ArrayDeque<String>()
+
+    /** Every text that came over the channel, one line per message and arg1: where an artist would show. */
+    private val texts = ArrayDeque<String>()
     private val sent = ArrayDeque<String>()
     private val clock = SimpleDateFormat("HH:mm:ss", Locale.ROOT)
 
@@ -69,7 +78,9 @@ object Mcu {
         prefs.edit().putString("mcu_opening", version).commit()
         try {
             val u = c.getConstructor().newInstance()
-            val r = c.getMethod("open", ShortArray::class.java).invoke(u, IDS) as? Int ?: -1
+            val open = c.getMethod("open", ShortArray::class.java)
+            var r = open.invoke(u, WIDE) as? Int ?: -1
+            if (r != 0) r = open.invoke(u, NARROW) as? Int ?: -1 // the wide list refused: the title's four
             if (r != 0) {
                 state = "open failed ($r)"
             } else {
@@ -92,6 +103,9 @@ object Mcu {
         val id = msg.what and 0xffff
         val obj = msg.obj
         note(heard, "0x%04x %d %d %s".format(id, msg.arg1, msg.arg2, describe(obj)), "0x%04x %d".format(id, msg.arg1))
+        if (obj is CharSequence && obj.isNotBlank()) {
+            note(texts, "0x%04x %d \"%s\"".format(id, msg.arg1, obj.toString().trim().take(60)), "0x%04x %d".format(id, msg.arg1), 10)
+        }
         when (id) {
             SOURCE -> source = msg.arg1
             DISPLAY -> if (msg.arg1 == BT) {
@@ -129,10 +143,10 @@ object Mcu {
     }
 
     /** Newest first; a line whose key matches an older one replaces it, so a message sent every second keeps one line. */
-    private fun note(list: ArrayDeque<String>, line: String, key: String?) {
+    private fun note(list: ArrayDeque<String>, line: String, key: String?, keep: Int = 6) {
         if (key != null) list.removeAll { it.startsWith("$key ") || it == key }
         list.addFirst(line)
-        while (list.size > 6) list.removeLast()
+        while (list.size > keep) list.removeLast()
     }
 
     private fun describe(obj: Any?): String = when (obj) {
@@ -147,6 +161,10 @@ object Mcu {
         val out = ArrayList<String>()
         out += "Topway MCU channel: $state" + if (ok) ",  song titles from it: $titles,  sound source: " +
             when (source) { -1 -> "not said yet"; 1 -> "1 radio"; 3 -> "3 Android"; 8 -> "8 Bluetooth"; else -> "$source" } else ""
+        if (texts.isNotEmpty()) {
+            out += "   texts heard:"
+            texts.forEach { out += "      $it" }
+        }
         if (heard.isNotEmpty()) {
             out += "   heard:"
             heard.forEach { out += "      $it" }

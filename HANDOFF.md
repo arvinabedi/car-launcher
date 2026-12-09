@@ -129,7 +129,13 @@ everything fits.
      its code, so the asking only runs when the MCU channel can't open. Since 1.8 the song title comes from
      Topway's MCU channel (`Mcu.kt`): `com.tw.bt` writes it to the unit's display message 0x9f00 (arg1 = 8, obj =
      title, "Not Provided" when none, which clears the song after 3 s), on the main channel, as on the TW11. No
-     artist comes this way, so the cover lookup takes a result only when its title matches exactly. The first title
+     artist comes this way, so the cover lookup takes a result only when its title matches exactly. 1.8 on the
+     unit (2026-12-09): title shown, buttons work, no artist or cover. 1.10 listens to 0x9e00-0x9e1f and 0x9f00-0x9f1f
+     too (falls back to the four ids if refused) and lists every text heard, in case the artist travels on one; and
+     with a title alone (`ArtLookup`) takes a cover and an artist only when Deezer's and Apple's first song with that
+     title name the same artist, or the one service that answers has the title by one artist only ("Delam Tange":
+     Majid Razavi vs Ashvan, none shown; "Blinding Lights": The Weeknd). The check screen's "Cover lookup" line
+     shows each service's answer, which tells whether the unit can reach them from its network. The first title
      is also a sign of the phone for auto-play, as are its contacts syncing (`com.unisound.intent.action.SYNC_CONTACTS`,
      `com.aispeech.action.CONTACTS_SYNC_SUCCESS`, `com.txznet.launcher.call.action.recv`, all heard on the unit) and
      `com.android.bt.connected`; `com.android.bt.disconnected` clears the song. The channel is opened behind a

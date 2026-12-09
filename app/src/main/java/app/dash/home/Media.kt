@@ -497,17 +497,31 @@ object Browsers {
 }
 
 /**
- * Most head-unit Bluetooth chips pass on only the song and artist, never the cover.
- * This finds the cover online from those two (Deezer first, then Apple), and remembers recent ones.
+ * Most head-unit Bluetooth chips pass on only the song and artist, never the cover; Topway's MCU channel gives only
+ * the title. This finds the cover online (Deezer first, then Apple) and remembers recent ones. With a title alone,
+ * many songs share it ("Delam Tange" has at least five), so a cover and an artist are taken only when the services
+ * point to one artist: both put the same artist first, or the one that answers knows that title by a single artist.
  */
 object ArtLookup {
     var art: Bitmap? = null
         private set
+
+    /** The artist found online for a song that came without one; null when unsure. */
+    var artist: String? = null
+        private set
     var onChange: (() -> Unit)? = null
 
+    /** For the check screen: what the last lookup got from each service. */
+    var status = "none yet"
+        private set
+
+    private class Found(val art: Bitmap?, val artist: String?)
+    private class Hit(val title: String, val artist: String, val cover: String)
+    private class Answer(val hits: List<Hit>?, val note: String)
+
     private var key: String? = null
-    private val cache = object : LinkedHashMap<String, Bitmap?>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap?>?): Boolean = size > 24
+    private val cache = object : LinkedHashMap<String, Found>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Found>?): Boolean = size > 24
     }
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
@@ -515,33 +529,125 @@ object ArtLookup {
     fun clear() {
         key = null
         art = null
+        artist = null
     }
 
     fun request(artist: String, title: String) {
         val k = "$artist|$title".lowercase()
         if (k == key) return
         key = k
-        if (cache.containsKey(k)) {
-            art = cache[k]
+        val cached = cache[k]
+        if (cached != null) {
+            art = cached.art
+            this.artist = cached.artist
             return
         }
         art = null
+        this.artist = null
         worker.execute {
-            var found: Bitmap? = null
-            var reached = true
-            try {
-                found = find(artist, title)
+            val notes = ArrayList<String>()
+            val result = try {
+                find(artist, title, notes)
             } catch (e: Exception) {
-                reached = false // offline: try again on the next song change
+                notes += "failed: ${e.javaClass.simpleName}"
+                null
             }
             main.post {
-                if (reached) cache[k] = found
+                status = "\"${title.take(40)}\"" + (if (artist.isBlank()) " (no artist)" else "") + ": " + notes.joinToString(" · ")
+                if (result != null) cache[k] = result // nothing answered: try again on the next song change
                 if (key == k) {
-                    if (!reached) key = null
-                    art = found
+                    if (result == null) key = null
+                    art = result?.art
+                    this.artist = result?.artist
                     onChange?.invoke()
                 }
             }
+        }
+    }
+
+    /** Null when no service could be reached. */
+    private fun find(artist: String, title: String, notes: MutableList<String>): Found? {
+        val term = URLEncoder.encode("$artist $title".trim(), "UTF-8")
+        val alone = artist.isBlank()
+        val limit = if (alone) 5 else 1
+        val deezer = ask("Deezer", "https://api.deezer.com/search?limit=$limit&q=$term") { json ->
+            val data = json.optJSONArray("data") ?: return@ask emptyList()
+            (0 until data.length()).mapNotNull { i ->
+                val o = data.optJSONObject(i) ?: return@mapNotNull null
+                Hit(o.optString("title"), o.optJSONObject("artist")?.optString("name").orEmpty(), o.optJSONObject("album")?.optString("cover_big").orEmpty())
+            }
+        }
+        val needApple = alone || deezer.hits.isNullOrEmpty()
+        val apple = if (!needApple) null else ask("Apple", "https://itunes.apple.com/search?media=music&entity=song&limit=$limit&term=$term") { json ->
+            val results = json.optJSONArray("results") ?: return@ask emptyList()
+            (0 until results.length()).mapNotNull { i ->
+                val o = results.optJSONObject(i) ?: return@mapNotNull null
+                Hit(o.optString("trackName"), o.optString("artistName"), o.optString("artworkUrl100").replace("100x100bb", "600x600bb"))
+            }
+        }
+        if (alone) {
+            notes += deezer.note + matches(deezer, title)
+            notes += apple!!.note + matches(apple, title)
+        } else {
+            notes += deezer.note
+            apple?.let { notes += it.note }
+        }
+        if (deezer.hits == null && (apple == null || apple.hits == null)) return null
+
+        val pick: Hit? = if (!alone) {
+            deezer.hits?.firstOrNull() ?: apple?.hits?.firstOrNull()
+        } else {
+            // Covers by other singers share famous titles too, so: both services' first song with this title by the
+            // same artist; or, with one service, every song it has by this title by one artist.
+            val dz = deezer.hits.orEmpty().filter { sameTitle(it.title, title) }
+            val ap = apple!!.hits.orEmpty().filter { sameTitle(it.title, title) }
+            val dzTop = dz.firstOrNull()
+            val apTop = ap.firstOrNull()
+            when {
+                dzTop == null && apTop == null -> null.also { notes += "no song with this title" }
+                dzTop != null && apTop != null ->
+                    if (primary(dzTop.artist) == primary(apTop.artist)) {
+                        if (dzTop.cover.isNotEmpty()) dzTop else Hit(dzTop.title, dzTop.artist, apTop.cover)
+                    } else {
+                        null.also { notes += "Deezer and Apple name different artists, so none shown" }
+                    }
+                else -> {
+                    val only = dz.ifEmpty { ap }
+                    if (only.map { primary(it.artist) }.distinct().size == 1) only.first()
+                    else null.also { notes += "different artists have this title, so none shown" }
+                }
+            }
+        }
+        if (pick == null) return Found(null, null)
+        val bytes = pick.cover.takeIf { it.isNotEmpty() }?.let { httpGet(it) }
+        val bitmap = bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+        notes += if (bitmap != null) "cover found" else "no cover picture"
+        return Found(bitmap, if (alone) pick.artist else null)
+    }
+
+    private fun matches(a: Answer, title: String): String {
+        val hits = a.hits ?: return ""
+        val by = hits.filter { sameTitle(it.title, title) }.map { it.artist }.distinct().take(3)
+        return if (by.isEmpty()) "" else ", this title by " + by.joinToString(", ")
+    }
+
+    private fun ask(name: String, url: String, parse: (JSONObject) -> List<Hit>): Answer {
+        val c = try {
+            URL(url).openConnection() as HttpURLConnection
+        } catch (e: Exception) {
+            return Answer(null, "$name: ${e.javaClass.simpleName}")
+        }
+        c.connectTimeout = 4000
+        c.readTimeout = 6000
+        return try {
+            val code = c.responseCode
+            if (code != 200) return Answer(null, "$name: HTTP $code")
+            val hits = parse(JSONObject(String(c.inputStream.use { it.readBytes() }, Charsets.UTF_8)))
+            Answer(hits, "$name: ${hits.size} found")
+        } catch (e: Exception) {
+            Answer(null, "$name: unreachable (${e.javaClass.simpleName})")
+        } finally {
+            c.disconnect()
         }
     }
 
@@ -551,29 +657,10 @@ object ArtLookup {
         return plain(a).isNotEmpty() && plain(a) == plain(b)
     }
 
-    private fun find(artist: String, title: String): Bitmap? {
-        val term = URLEncoder.encode("$artist $title".trim(), "UTF-8")
-        // A title alone (Topway's MCU channel gives no artist) finds many songs: take only one with that very title.
-        val anyTitle = artist.isNotBlank()
-        var url = httpGet("https://api.deezer.com/search?limit=1&q=$term")
-            ?.let { JSONObject(String(it, Charsets.UTF_8)) }
-            ?.optJSONArray("data")?.optJSONObject(0)
-            ?.takeIf { anyTitle || sameTitle(it.optString("title"), title) }
-            ?.optJSONObject("album")?.optString("cover_big")
-            .orEmpty()
-        if (url.isEmpty()) {
-            url = httpGet("https://itunes.apple.com/search?media=music&entity=song&limit=1&term=$term")
-                ?.let { JSONObject(String(it, Charsets.UTF_8)) }
-                ?.optJSONArray("results")?.optJSONObject(0)
-                ?.takeIf { anyTitle || sameTitle(it.optString("trackName"), title) }
-                ?.optString("artworkUrl100")
-                .orEmpty()
-                .replace("100x100bb", "600x600bb")
-        }
-        if (url.isEmpty()) return null
-        val bytes = httpGet(url) ?: return null
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-    }
+    /** The first-named artist, in plain letters: "Amir Tataloo & Hassan Baba" and "Amir Tataloo" are one. */
+    private fun primary(artist: String): String =
+        artist.split(Regex("&|,|\\bfeat\\.?|\\bft\\.?|\\bx\\b", RegexOption.IGNORE_CASE)).first()
+            .lowercase().filter { it.isLetterOrDigit() }
 }
 
 /** A plain GET with short timeouts; null unless the server answers 200. Call it off the main thread. */

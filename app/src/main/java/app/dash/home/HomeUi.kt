@@ -706,7 +706,8 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
             }
             else -> {
                 npTitle.setIfChanged(np.title)
-                npArtist.setIfChanged(np.artist)
+                // A title alone (Topway's MCU channel): the artist the cover lookup is sure of, if any.
+                npArtist.setIfChanged(np.artist.ifEmpty { ArtLookup.artist.orEmpty() })
             }
         }
         val bitmap = np?.art ?: lookedUp
