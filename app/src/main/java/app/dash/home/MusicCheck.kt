@@ -50,9 +50,16 @@ object Casts {
     val heard = ArrayDeque<String>()
 
     /** What reading the unit's own apps found: broadcast names, property names, content addresses, and what they use. */
-    class Scan(val apps: List<String>, val names: List<String>, val props: List<String>, val uris: List<String>, val marks: List<String>)
+    class Scan(
+        val apps: List<String>, val names: List<String>, val props: List<String>, val uris: List<String>, val marks: List<String>,
+        /** Per app, its names about music or Bluetooth: "package|name|name". */
+        val byApp: List<String>,
+    )
 
-    var scan = Scan(emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
+    /** Words that make a name worth showing: music, songs, Bluetooth. */
+    val MUSICAL = Regex("music|song|title|id3|track|meta|artist|album|play|\\.bt|bt\\.|blue|a2dp|avrcp|getelement", RegexOption.IGNORE_CASE)
+
+    var scan = Scan(emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
         private set
     var listening = 0
         private set
@@ -295,9 +302,10 @@ object Casts {
     private val MARKS = listOf(
         "tw/john/TWUtil" to "TWUtil", "tw/john/TWClient" to "TWClient", "getelementattr" to "getelementattr",
         "txznet" to "TXZ", "MessengerService" to "a messenger service", "gocsdk" to "gocsdk",
-        "goc_serial" to "goc_serial", "zj_bt" to "zj_bt",
+        "goc_serial" to "goc_serial", "zj_bt" to "zj_bt", "AppWidgetHost" to "hosts widgets",
+        "com.tw.music" to "names com.tw.music", "com.tw.bt" to "names com.tw.bt", "com.tw.core" to "names com.tw.core",
     )
-    private const val SCAN_VERSION = "2"
+    private const val SCAN_VERSION = "3"
 
     private class Sink {
         val names = LinkedHashSet<String>()
@@ -341,12 +349,13 @@ object Casts {
         val prefs = ctx.dashPrefs()
         fun saved(name: String) = prefs.getString(name, "").orEmpty().split('\n').filter { it.isNotEmpty() }
         if (prefs.getString("cast_scan", null) == key) {
-            return Scan(apps.map { it.packageName }, saved("cast_actions"), saved("cast_props"), saved("cast_uris"), saved("cast_marks"))
+            return Scan(apps.map { it.packageName }, saved("cast_actions"), saved("cast_props"), saved("cast_uris"), saved("cast_marks"), saved("cast_byapp"))
         }
         val names = LinkedHashSet<String>()
         val props = LinkedHashSet<String>()
         val uris = LinkedHashSet<String>()
         val marks = ArrayList<String>()
+        val byApp = ArrayList<String>()
         for (app in apps) {
             val sink = Sink()
             scanApp(app, sink)
@@ -354,15 +363,18 @@ object Casts {
             props += sink.props
             uris += sink.uris
             if (sink.marks.isNotEmpty()) marks += "${app.packageName}: ${sink.marks.joinToString(", ")}"
+            val mine = sink.names.filter { MUSICAL.containsMatchIn(it) }
+            if (mine.isNotEmpty()) byApp += (listOf(app.packageName) + mine.take(16)).joinToString("|")
         }
         // Names about music or Bluetooth first, so the cap never drops them.
         val actions = names.sortedBy { if (WORDS.containsMatchIn(it)) 0 else 1 }.take(600)
-        val found = Scan(apps.map { it.packageName }, actions, props.take(200), uris.take(40), marks)
+        val found = Scan(apps.map { it.packageName }, actions, props.take(200), uris.take(40), marks, byApp)
         prefs.edit().putString("cast_scan", key)
             .putString("cast_actions", found.names.joinToString("\n"))
             .putString("cast_props", found.props.joinToString("\n"))
             .putString("cast_uris", found.uris.joinToString("\n"))
             .putString("cast_marks", found.marks.joinToString("\n"))
+            .putString("cast_byapp", found.byApp.joinToString("\n"))
             .apply()
         return found
     }
@@ -533,7 +545,7 @@ object MusicCheck {
         val home = try {
             @Suppress("DEPRECATION")
             pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)
-                .map { it.activityInfo.packageName }.filter { it != ctx.packageName }
+                .map { it.activityInfo.packageName }.filter { it != ctx.packageName && it != "com.android.settings" }
         } catch (e: Exception) {
             emptyList()
         }
@@ -543,9 +555,26 @@ object MusicCheck {
         val scan = Casts.scan
         out += "Code read: " + if (scan.apps.isEmpty()) "not yet (open this screen again in a minute)" else scan.apps.joinToString(", ")
         scan.marks.forEach { out += "   uses: $it" }
-        val musical = scan.names.filter { Regex("music|song|title|id3|track|meta|artist|album|play|\\.bt|bt\\.|blue|a2dp|avrcp|getelement", RegexOption.IGNORE_CASE).containsMatchIn(it) }
-        out += "Broadcast names in their code: ${scan.names.size}, Dash listens for all" + if (musical.isEmpty()) "" else "; about music or Bluetooth:"
-        musical.take(24).forEach { out += "   $it" }
+        out += "Broadcast names in their code: ${scan.names.size}, Dash listens for all" + if (scan.byApp.isEmpty()) "" else "; about music or Bluetooth:"
+        // The unit's own home screen shows the song, so its names come first.
+        for (line in scan.byApp.sortedBy { if (it.substringBefore('|') in home) 0 else 1 }) {
+            val parts = line.split('|')
+            out += "   ${parts[0]}:"
+            parts.drop(1).forEach { out += "      $it" }
+        }
+        // What the home screen and the Bluetooth app say in their manifest they take in, of those names.
+        for (pkg in (home + listOfNotNull(bt)).distinct()) {
+            val takes = scan.names.filter { name ->
+                try {
+                    @Suppress("DEPRECATION")
+                    pm.queryBroadcastReceivers(Intent(name).setPackage(pkg), 0).isNotEmpty()
+                } catch (e: Exception) {
+                    false
+                }
+            }
+            out += "$pkg takes in: " + if (takes.isEmpty()) "none of them" else ""
+            takes.take(14).forEach { out += "   $it" }
+        }
         val values = props.mapNotNull { Regex("^\\[(.+?)\\]: \\[(.*)\\]$").find(it)?.destructured?.let { (k, v) -> k to v } }.toMap()
         val inCode = scan.props.map { it to values[it].orEmpty() }
         val set = inCode.filter { it.second.isNotEmpty() }

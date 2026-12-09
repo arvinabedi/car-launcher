@@ -150,6 +150,8 @@ allow music info, and allow location.
    broadcast name in them (a found name counts only with a title/song/track/id3 key, never a bare "name"), polls
    any property in their code named like a song title, and lists what their code uses (TWUtil, TWClient, a
    messenger service, gocsdk, zj_bt), the properties with their values, content addresses and the /dev ports.
+   The unit's stock home screen does show the song (user, 2026-12-09), so the path is in its code: 1.6 lists the
+   home screen's music/Bluetooth names first and which found names its manifest (and com.tw.bt's) takes in.
    Never read the serial ports: the vendor app owns them and loses every byte read. If 1.6 still hears nothing,
    the next step is the user's photo of those lines (and whether the stock home screen shows the song); the song
    may travel over TWUtil or com.tw.core's exported MessengerService, whose message codes are unknown. Adjust
