@@ -39,7 +39,7 @@ head unit does not work (see below): Dash's check screen replaces it, and the us
   stay light and lagless: plain Android views, no AndroidX or Compose, nothing redrawn every frame.
 - **Ask first** before anything paid (e.g. buying Headunit Reloaded).
 - **Don't build a demo music-player app** for screenshots; the user turned that down.
-- **Git:** this repo is the user's personal private repo `arvinabedi/car-launcher`. Commit to `main` and push
+- **Git:** this repo is the user's personal repo `arvinabedi/car-launcher`, public (so its releases page is too). Commit to `main` and push
   once a change works on the unit, and only when the user says so (2026-12-08: "Don't push it till i tell you
   to"). Never push it anywhere company-related.
 
@@ -139,6 +139,10 @@ everything fits.
 No adb (see above). The user installs the APK from the repo's latest release on the unit itself (or from a USB
 stick), over the old one; it's signed with the same key. Then: press Home → Dash → Always, tap the music card to
 allow music info, and allow location.
+
+The releases page also holds one release that isn't Dash: `ccloud-hu-2.0.0`, a head-unit build of the
+open-source movie app CCloud (source: `arvinabedi/ccloud-hu`, private, branch `main`). It is marked not
+latest, so "latest release" still means Dash.
 
 ## Open work, in the user's order of interest
 
