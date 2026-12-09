@@ -28,6 +28,16 @@ head unit does not work (see below): Dash's check screen replaces it, and the us
   Bluetooth stack sends `com.android.getelementattrrsp` with the phone's title/artist/album on every song change.
   Dash 1.5 reads it. **ADB:** `init.svc.adbd` stopped, `ro.adb.secure=1`, no `*.adb.tcp.port`, and Android 8.1 has
   no wireless debugging, which explains why `adb connect` never worked. Don't plan on adb.
+- **2026-12-09, photos with 1.5 and 1.6:** still no song. 1.6 heard `com.txznet.launcher.call.action.recv`
+  (contacts) and `com.unisound.intent.action.SYNC_CONTACTS` from the Bluetooth app, so it does speak the voice
+  assistants' broadcast protocols, but never `getelementattrrsp`. The stock home screen (`com.dofun.variety`) showed
+  no names or marks in its code. The answer came from the Sandero launcher for a Topway TW11
+  ([TiTooom/Topway-TW11-1280-480](https://github.com/TiTooom/Topway-TW11-1280-480), `.claude/skills/topway-bluetooth`),
+  checked in a car: `com.tw.bt` sends the song **only when asked**. `com.unisound.intent.action.GET_ID3_INFO` →
+  `SEND_ID3_INFO` (`musicTitle`, `musicArtist`, "Not Provided" when none); `GET_PAIR_INFO` → `SEND_PAIR_INFO`
+  (`pairName`, empty when the phone is gone). Dash 1.7 asks every 3 s while it is in front. Same source: media keys
+  did **not** reach `com.tw.bt` on that unit; it took commands only over TWUtil (`write(0x9e08, 1/3/4/5/6)` on the
+  main channel; never open channel 8, it broke pairing there). Dash doesn't touch TWUtil without the user's yes.
 
 ## Ground rules from the user
 
@@ -102,6 +112,11 @@ everything fits.
      `a2dp-sink…PLAYING_STATE_CHANGED`, 10 = playing). The last Topway song is saved (prefs `tw_title`/`tw_artist`)
      and shown after a Dash restart once music plays, for up to 10 minutes, until the unit names a song. The
      name may first appear only after a song change.
+     Since 1.7, Topway's Bluetooth app is also asked (`Casts.asker`, every 3 s while the home screen is in front, the
+     phone every 15 s) and its `SEND_ID3_INFO` answer shown; two empty answers in a row or an empty `pairName`
+     clear the song. On some units the Bluetooth sound bypasses Android, so `isMusicActive` never turns true: until
+     it has once with a Topway song showing (prefs `bt_audio_seen`), such a song counts as playing and play/pause
+     toggles.
   With 3 and 4 the buttons send media keys, as a steering wheel would. For a broadcast song, play/pause sends an
   explicit PLAY or PAUSE chosen by `isMusicActive`, never a blind toggle. Whether `com.tw.bt` takes media keys is
   not known yet; DriveDeck says it works.
@@ -132,7 +147,9 @@ everything fits.
 - **Tested on the emulator** at 1280×720 and 1024×600, Topway song via `am broadcast -a
   com.android.getelementattrrsp --es title … --es artist …`. The unit ran 1.3 and 1.4. On 1.5 these are still
   untested: the Topway song on the real unit, the media keys reaching `com.tw.bt`, and the restore of the saved
-  song (the emulator runs without audio, so `isMusicActive` stays false).
+  song (the emulator runs without audio, so `isMusicActive` stays false). 1.7 tested on the emulator with
+  `adb shell "am broadcast -a com.unisound.intent.action.SEND_ID3_INFO --es musicTitle 'A B' --es musicArtist 'C'"`
+  (quote inside the shell string, or the remote shell splits the title and treats the rest as a package).
 
 ## Installing on the unit
 

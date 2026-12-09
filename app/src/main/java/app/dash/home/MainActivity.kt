@@ -161,6 +161,7 @@ class MainActivity : Activity(), HomeUi.Actions {
         handler.removeCallbacks(ticker)
         handler.post(ticker)
         MediaHub.refresh(this)
+        Casts.setFront(true)
         showMedia()
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
             speed.lastKnown()?.let { if (Place.update(this, it)) ui?.placeChanged() }
@@ -174,6 +175,7 @@ class MainActivity : Activity(), HomeUi.Actions {
     override fun onPause() {
         super.onPause()
         resumed = false
+        Casts.setFront(false)
         handler.removeCallbacks(ticker)
         speed.stop()
         Trip.save(this)

@@ -43,6 +43,21 @@ object Casts {
     private const val ACL_CONNECTED = "android.bluetooth.device.action.ACL_CONNECTED"
     private const val EXTRA_STATE = "android.bluetooth.profile.extra.STATE"
 
+    /**
+     * Topway's Bluetooth app answers the voice assistant's questions by broadcast, and sends the song only when asked:
+     * GET_ID3_INFO is answered with SEND_ID3_INFO (musicTitle, musicArtist; "Not Provided" when the phone gives none),
+     * GET_PAIR_INFO with SEND_PAIR_INFO (pairName, empty once the phone is gone). So Dash asks every few seconds while
+     * it is in front. Read on a Topway TW11 by the Sandero launcher (github.com/TiTooom/Topway-TW11-1280-480) and
+     * checked there in a car.
+     */
+    private const val ASK_SONG = "com.unisound.intent.action.GET_ID3_INFO"
+    private const val SONG = "com.unisound.intent.action.SEND_ID3_INFO"
+    private const val ASK_PHONE = "com.unisound.intent.action.GET_PAIR_INFO"
+    private const val PHONE = "com.unisound.intent.action.SEND_PAIR_INFO"
+    private const val ADAPTER_CONNECTION = "android.bluetooth.adapter.action.CONNECTION_STATE_CHANGED"
+    private const val EXTRA_ADAPTER_STATE = "android.bluetooth.adapter.extra.CONNECTION_STATE"
+    private const val ASK_MS = 3000L
+
     var song: Song? = null
         private set
 
@@ -70,6 +85,9 @@ object Casts {
 
     private val KNOWN = listOf(
         TOPWAY,
+        SONG,
+        PHONE,
+        ADAPTER_CONNECTION,
         SINK_PLAYING, // the phone's audio started or stopped (10 = playing, 11 = not)
         ACL_CONNECTED, // a Bluetooth device connected: for music when the car starts
         SINK_CONNECTION,
@@ -98,13 +116,14 @@ object Casts {
         appContext = ctx.applicationContext
         val prefs = ctx.dashPrefs()
         saved = prefs.getString("tw_title", null)?.let { Song(it, prefs.getString("tw_artist", "").orEmpty(), true, TOPWAY) }
+        audioSeen = prefs.getBoolean("bt_audio_seen", false)
         if (saved != null) watchAudio()
         register(ctx, receiver, KNOWN)
         worker.execute {
             val found = try { discover(ctx) } catch (e: Throwable) { null } ?: return@execute
             main.post {
                 scan = found
-                register(ctx, foundReceiver, found.names.filter { it !in KNOWN })
+                register(ctx, foundReceiver, found.names.filter { it !in KNOWN && it != ASK_SONG && it != ASK_PHONE })
                 titleProps = found.props.filter { SONG_PROP.containsMatchIn(it) && !ARTIST_KEY.containsMatchIn(it) }
                 artistProps = found.props.filter { ARTIST_KEY.containsMatchIn(it) }
                 if (titleProps.isNotEmpty()) main.post(propWatch)
@@ -113,7 +132,98 @@ object Casts {
     }
 
     /** A broadcast or property from the unit's own apps, not a known player: it carries no play state of its own. */
-    private fun vendor(action: String) = action == TOPWAY || action !in KNOWN
+    private fun vendor(action: String) = action == TOPWAY || action == SONG || action !in KNOWN
+
+    // ---- Asking Topway's Bluetooth app for the song ----
+
+    var asked = 0
+        private set
+    var answers = 0
+        private set
+    var lastAnswer = ""
+        private set
+
+    /** The phone's name, as the Bluetooth app gives it; null when it says none is connected or hasn't answered. */
+    var phone: String? = null
+        private set
+    private var front = false
+    private var rounds = 0
+    private var emptyAnswers = 0
+
+    /** Dash's home screen came to the front or left it: it asks for the song only while it shows. */
+    fun setFront(on: Boolean) {
+        front = on
+        main.removeCallbacks(asker)
+        if (on) main.post(asker)
+    }
+
+    private val asker = object : Runnable {
+        override fun run() {
+            if (!front) return
+            ask(ASK_SONG)
+            if (rounds++ % 5 == 0) ask(ASK_PHONE)
+            main.postDelayed(this, ASK_MS)
+        }
+    }
+
+    private fun ask(action: String) {
+        val ctx = appContext ?: return
+        try {
+            ctx.sendBroadcast(Intent(action))
+            if (action == ASK_SONG) asked++
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun onPhone(name: String?) {
+        val n = name?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", true) }
+        if (n != null) {
+            if (phone == null) AutoPlay.phoneHere("the Bluetooth app names $n")
+            phone = n
+        } else if (phone != null) {
+            phone = null
+            phoneGone()
+        }
+    }
+
+    /** The phone went away: its song goes with it. */
+    private fun phoneGone() {
+        val s = song ?: return
+        if (s.action == TOPWAY || s.action == SONG) {
+            song = null
+            MediaHub.changed()
+        }
+    }
+
+    /** The Bluetooth app's answer. Two answers in a row with no song (6 s) clear it, so a single odd one doesn't blink. */
+    private fun onSongAnswer(extras: Bundle?) {
+        answers++
+        val title = extras?.let { try { it.getString("musicTitle") } catch (e: Throwable) { null } }?.trim().orEmpty()
+        val artist = extras?.let { try { it.getString("musicArtist") } catch (e: Throwable) { null } }?.trim().orEmpty()
+        lastAnswer = "\"${title.take(40)}\" – ${artist.take(30)}"
+        if (!usable(title)) {
+            if (++emptyAnswers >= 2) phoneGone()
+            return
+        }
+        emptyAnswers = 0
+        val shownArtist = if (usable(artist)) artist else ""
+        val s = song
+        if (s != null && s.action == SONG && s.title == title && s.artist == shownArtist) return
+        song = Song(title, shownArtist, vendorPlaying(), SONG)
+        saved = null
+        appContext?.dashPrefs()?.edit()?.putString("tw_title", title)?.putString("tw_artist", shownArtist)?.apply()
+        watchAudio()
+        MediaHub.changed()
+    }
+
+    /**
+     * Whether Android's audio shows the phone's music on this unit. On some units the Bluetooth chip's sound goes to the
+     * speakers past Android, so nothing ever plays there; until it has once, a song showing counts as playing.
+     */
+    var audioSeen = false
+        private set
+
+    private fun vendorPlaying(): Boolean = musicActive() || !audioSeen
 
     // ---- Songs in system properties: some units' Bluetooth apps write the song there ----
 
@@ -162,6 +272,17 @@ object Casts {
         heard.removeAll { it.startsWith("$action  ") } // a name sent every second keeps one line
         heard.addFirst("$action  ${describe(extras)}")
         while (heard.size > 10) heard.removeLast()
+        when (action) {
+            SONG -> return onSongAnswer(extras)
+            PHONE -> return onPhone(try { extras?.getString("pairName") } catch (e: Throwable) { null })
+            ADAPTER_CONNECTION -> {
+                when (intent.getIntExtra(EXTRA_ADAPTER_STATE, -1)) {
+                    2 -> AutoPlay.phoneHere("Bluetooth connected")
+                    0 -> phoneGone()
+                }
+                return
+            }
+        }
         when {
             action == TOPWAY -> AutoPlay.phoneHere("Topway's song broadcast")
             action == ACL_CONNECTED -> AutoPlay.phoneHere("Bluetooth connected")
@@ -181,7 +302,7 @@ object Casts {
         val next = songOf(action, extras, strict = action != TOPWAY && action !in KNOWN) ?: return
         if (vendor(action)) {
             if (next.title.isEmpty()) return // the phone's first, empty answer: keep what shows
-            song = next.copy(playing = musicActive())
+            song = next.copy(playing = vendorPlaying())
             saved = null
             appContext?.dashPrefs()?.edit()?.putString("tw_title", next.title)?.putString("tw_artist", next.artist)?.apply()
             watchAudio()
@@ -200,8 +321,13 @@ object Casts {
     /** Topway sends no play state, so it is read from the audio actually playing, once a second while needed. */
     private val audioWatch = object : Runnable {
         override fun run() {
-            val playing = musicActive()
+            val active = musicActive()
             val s = song
+            if (active && s != null && vendor(s.action) && !audioSeen) {
+                audioSeen = true
+                appContext?.dashPrefs()?.edit()?.putBoolean("bt_audio_seen", true)?.apply()
+            }
+            val playing = if (s != null && vendor(s.action)) vendorPlaying() else active
             when {
                 s != null && vendor(s.action) -> if (playing != s.playing) {
                     song = s.copy(playing = playing)
@@ -273,7 +399,8 @@ object Casts {
 
     private fun usable(text: String): Boolean =
         text.isNotEmpty() && text.length <= 200 && !text.all { it.isDigit() } &&
-            !text.equals("unknown", true) && !text.equals("<unknown>", true) && !(text.startsWith("/") && '.' in text)
+            !text.equals("unknown", true) && !text.equals("<unknown>", true) && !text.equals("not provided", true) &&
+            !text.equals("null", true) && !(text.startsWith("/") && '.' in text)
 
     private fun describe(extras: Bundle?): String {
         if (extras == null) return "(nothing in it)"
@@ -303,9 +430,10 @@ object Casts {
         "tw/john/TWUtil" to "TWUtil", "tw/john/TWClient" to "TWClient", "getelementattr" to "getelementattr",
         "txznet" to "TXZ", "MessengerService" to "a messenger service", "gocsdk" to "gocsdk",
         "goc_serial" to "goc_serial", "zj_bt" to "zj_bt", "AppWidgetHost" to "hosts widgets",
+        "unisound" to "Unisound", "aispeech" to "AISpeech",
         "com.tw.music" to "names com.tw.music", "com.tw.bt" to "names com.tw.bt", "com.tw.core" to "names com.tw.core",
     )
-    private const val SCAN_VERSION = "3"
+    private const val SCAN_VERSION = "4"
 
     private class Sink {
         val names = LinkedHashSet<String>()
@@ -364,7 +492,7 @@ object Casts {
             uris += sink.uris
             if (sink.marks.isNotEmpty()) marks += "${app.packageName}: ${sink.marks.joinToString(", ")}"
             val mine = sink.names.filter { MUSICAL.containsMatchIn(it) }
-            if (mine.isNotEmpty()) byApp += (listOf(app.packageName) + mine.take(16)).joinToString("|")
+            if (mine.isNotEmpty()) byApp += (listOf(app.packageName) + mine.take(28)).joinToString("|")
         }
         // Names about music or Bluetooth first, so the cap never drops them.
         val actions = names.sortedBy { if (WORDS.containsMatchIn(it)) 0 else 1 }.take(600)
@@ -504,6 +632,11 @@ object MusicCheck {
         }
         out += "Broadcasts heard (listening for ${Casts.listening}):" + if (Casts.heard.isEmpty()) " none yet" else ""
         Casts.heard.forEach { out += "   $it" }
+        out += "Asked the Bluetooth app for the song: ${Casts.asked} times, ${Casts.answers} answers" +
+            if (Casts.answers > 0) ", last ${Casts.lastAnswer}" else ""
+        out += "Phone, as the Bluetooth app says: " + (Casts.phone ?: "none")
+        out += "Android audio playing now: " + (if (Casts.musicActive()) "yes" else "no") +
+            ", ever with a Bluetooth song: " + if (Casts.audioSeen) "yes" else "not yet"
         out += AutoPlay.lines(ctx)
         return out
     }
