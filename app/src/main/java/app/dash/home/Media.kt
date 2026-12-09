@@ -220,7 +220,7 @@ object MediaHub {
             cast != null -> {
                 via = Via.CAST
                 active = null
-                from = "the broadcast ${cast.action}"
+                from = if (cast.action == Casts.MCU) Casts.MCU else "the broadcast ${cast.action}"
                 np = NowPlaying(cast.title, cast.artist, null, cast.playing, 0L, 0L, 0L, 1f)
             }
             else -> {
@@ -367,7 +367,21 @@ object MediaHub {
     private fun sessionControls(): MediaController.TransportControls? =
         if (via == Via.NOTE || via == Via.CAST) null else active?.transportControls
 
+    /**
+     * Whether the buttons go to Topway's Bluetooth app over the MCU channel: its song shows, or no song shows and no
+     * player has a session. Media keys never reach that app (seen on a Topway TW11 and on this unit, 2026-12-09).
+     */
+    private fun viaMcu(): Boolean = Mcu.ok && when (via) {
+        Via.CAST -> Casts.song?.let { Casts.isBluetooth(it.action) } == true
+        null -> active == null
+        else -> false
+    }
+
     fun playPause() {
+        if (viaMcu()) {
+            Mcu.control(Mcu.PLAY_PAUSE)
+            return
+        }
         val controls = sessionControls()
         when {
             // A broadcast song's state can be stale; the audio coming out is not. Toggling blind would send "play" to
@@ -388,11 +402,11 @@ object MediaHub {
     }
 
     fun next() {
-        sessionControls()?.skipToNext() ?: mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+        if (viaMcu()) Mcu.control(Mcu.NEXT) else sessionControls()?.skipToNext() ?: mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
     }
 
     fun previous() {
-        sessionControls()?.skipToPrevious() ?: mediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+        if (viaMcu()) Mcu.control(Mcu.PREVIOUS) else sessionControls()?.skipToPrevious() ?: mediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
     }
 
     private fun mediaKey(code: Int) {
@@ -531,16 +545,28 @@ object ArtLookup {
         }
     }
 
+    /** Titles alike once case, punctuation and a "(Remastered)"-like tail are set aside. */
+    private fun sameTitle(a: String, b: String): Boolean {
+        fun plain(s: String) = s.lowercase().replace(Regex("[(\\[].*?[)\\]]"), "").filter { it.isLetterOrDigit() }
+        return plain(a).isNotEmpty() && plain(a) == plain(b)
+    }
+
     private fun find(artist: String, title: String): Bitmap? {
         val term = URLEncoder.encode("$artist $title".trim(), "UTF-8")
+        // A title alone (Topway's MCU channel gives no artist) finds many songs: take only one with that very title.
+        val anyTitle = artist.isNotBlank()
         var url = httpGet("https://api.deezer.com/search?limit=1&q=$term")
             ?.let { JSONObject(String(it, Charsets.UTF_8)) }
-            ?.optJSONArray("data")?.optJSONObject(0)?.optJSONObject("album")?.optString("cover_big")
+            ?.optJSONArray("data")?.optJSONObject(0)
+            ?.takeIf { anyTitle || sameTitle(it.optString("title"), title) }
+            ?.optJSONObject("album")?.optString("cover_big")
             .orEmpty()
         if (url.isEmpty()) {
             url = httpGet("https://itunes.apple.com/search?media=music&entity=song&limit=1&term=$term")
                 ?.let { JSONObject(String(it, Charsets.UTF_8)) }
-                ?.optJSONArray("results")?.optJSONObject(0)?.optString("artworkUrl100")
+                ?.optJSONArray("results")?.optJSONObject(0)
+                ?.takeIf { anyTitle || sameTitle(it.optString("trackName"), title) }
+                ?.optString("artworkUrl100")
                 .orEmpty()
                 .replace("100x100bb", "600x600bb")
         }

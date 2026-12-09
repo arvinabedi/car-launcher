@@ -58,6 +58,18 @@ object Casts {
     private const val EXTRA_ADAPTER_STATE = "android.bluetooth.adapter.extra.CONNECTION_STATE"
     private const val ASK_MS = 3000L
 
+    /** The song title Topway's Bluetooth app writes on the MCU channel for the unit's display (see Mcu). */
+    const val MCU = "Topway's MCU channel"
+
+    /** Signs of the phone seen on a Topway T3 (2026-12-09): its contacts sync on every connection. */
+    private val PHONE_SIGNS = listOf(
+        "com.unisound.intent.action.SYNC_CONTACTS",
+        "com.aispeech.action.CONTACTS_SYNC_SUCCESS",
+        "com.txznet.launcher.call.action.recv",
+        "com.android.bt.connected",
+    )
+    private const val BT_GONE = "com.android.bt.disconnected"
+
     var song: Song? = null
         private set
 
@@ -83,11 +95,12 @@ object Casts {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
 
-    private val KNOWN = listOf(
+    private val KNOWN = PHONE_SIGNS + listOf(
         TOPWAY,
         SONG,
         PHONE,
         ADAPTER_CONNECTION,
+        BT_GONE,
         SINK_PLAYING, // the phone's audio started or stopped (10 = playing, 11 = not)
         ACL_CONNECTED, // a Bluetooth device connected: for music when the car starts
         SINK_CONNECTION,
@@ -114,6 +127,7 @@ object Casts {
         if (started) return
         started = true
         appContext = ctx.applicationContext
+        Mcu.start(ctx)
         val prefs = ctx.dashPrefs()
         saved = prefs.getString("tw_title", null)?.let { Song(it, prefs.getString("tw_artist", "").orEmpty(), true, TOPWAY) }
         audioSeen = prefs.getBoolean("bt_audio_seen", false)
@@ -159,7 +173,7 @@ object Casts {
 
     private val asker = object : Runnable {
         override fun run() {
-            if (!front) return
+            if (!front || Mcu.ok) return // the MCU channel gives the song: nothing to ask
             ask(ASK_SONG)
             if (rounds++ % 5 == 0) ask(ASK_PHONE)
             main.postDelayed(this, ASK_MS)
@@ -188,8 +202,42 @@ object Casts {
 
     /** The phone went away: its song goes with it. */
     private fun phoneGone() {
+        main.removeCallbacks(clearMcu)
         val s = song ?: return
-        if (s.action == TOPWAY || s.action == SONG) {
+        if (isBluetooth(s.action)) {
+            song = null
+            MediaHub.changed()
+        }
+    }
+
+    /** A song from Topway's Bluetooth app, which takes its commands over the MCU channel. */
+    fun isBluetooth(action: String) = action == MCU || action == TOPWAY || action == SONG
+
+    private var mcuTitles = 0
+
+    /**
+     * A title the Bluetooth app wrote on the MCU channel. It writes one on each song change and "Not Provided" when the
+     * phone gives none; that one clears the song after a moment, unless a real title follows. No artist comes this way.
+     */
+    fun onMcuTitle(title: String) {
+        if (!usable(title)) {
+            main.removeCallbacks(clearMcu)
+            if (song?.action == MCU) main.postDelayed(clearMcu, 3000)
+            return
+        }
+        main.removeCallbacks(clearMcu)
+        if (mcuTitles++ == 0) AutoPlay.phoneHere("a song title on Topway's MCU channel")
+        val s = song
+        if (s != null && s.action == MCU && s.title == title) return
+        song = Song(title, "", vendorPlaying(), MCU)
+        saved = null
+        appContext?.dashPrefs()?.edit()?.putString("tw_title", title)?.putString("tw_artist", "")?.apply()
+        watchAudio()
+        MediaHub.changed()
+    }
+
+    private val clearMcu = Runnable {
+        if (song?.action == MCU) {
             song = null
             MediaHub.changed()
         }
@@ -275,6 +323,8 @@ object Casts {
         when (action) {
             SONG -> return onSongAnswer(extras)
             PHONE -> return onPhone(try { extras?.getString("pairName") } catch (e: Throwable) { null })
+            BT_GONE -> return phoneGone()
+            in PHONE_SIGNS -> return AutoPlay.phoneHere("the phone's contacts or calls ($action)")
             ADAPTER_CONNECTION -> {
                 when (intent.getIntExtra(EXTRA_ADAPTER_STATE, -1)) {
                     2 -> AutoPlay.phoneHere("Bluetooth connected")
@@ -594,6 +644,7 @@ object MusicCheck {
         val out = ArrayList<String>()
         val np = MediaHub.now
         out += "SONG NOW: " + (np?.let { "\"${it.title}\" – ${it.artist}   (from ${MediaHub.from})" } ?: "none")
+        out += Mcu.lines()
         out += "Music info access: " + when {
             MediaHub.access && MediaHub.listening -> "allowed, connected"
             MediaHub.access -> "allowed, not connected yet"
@@ -632,9 +683,11 @@ object MusicCheck {
         }
         out += "Broadcasts heard (listening for ${Casts.listening}):" + if (Casts.heard.isEmpty()) " none yet" else ""
         Casts.heard.forEach { out += "   $it" }
-        out += "Asked the Bluetooth app for the song: ${Casts.asked} times, ${Casts.answers} answers" +
-            if (Casts.answers > 0) ", last ${Casts.lastAnswer}" else ""
-        out += "Phone, as the Bluetooth app says: " + (Casts.phone ?: "none")
+        if (!Mcu.ok) {
+            out += "Asked the Bluetooth app for the song: ${Casts.asked} times, ${Casts.answers} answers" +
+                if (Casts.answers > 0) ", last ${Casts.lastAnswer}" else ""
+            out += "Phone, as the Bluetooth app says: " + (Casts.phone ?: "none")
+        }
         out += "Android audio playing now: " + (if (Casts.musicActive()) "yes" else "no") +
             ", ever with a Bluetooth song: " + if (Casts.audioSeen) "yes" else "not yet"
         out += AutoPlay.lines(ctx)

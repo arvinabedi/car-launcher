@@ -10,8 +10,8 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Music when the car starts: after the unit boots or wakes, the first sign of the phone (Topway's song broadcast,
- * a Bluetooth connection) gets one press of play, unless something is already playing. Without such a sign nothing
+ * Music when the car starts: after the unit boots or wakes, the first sign of the phone (a song title on Topway's
+ * MCU channel, its contacts syncing, a Bluetooth connection) gets one press of play, unless something is already playing. Without such a sign nothing
  * is pressed, so the radio or a USB player never starts by surprise. Hold the play button to turn it off or on.
  */
 object AutoPlay {
@@ -58,6 +58,10 @@ object AutoPlay {
         armedUntil = 0L
         if (Casts.musicActive()) {
             note("already playing, nothing pressed")
+        } else if (Mcu.ok) {
+            // Nothing is heard, so the phone isn't playing: one play/pause on the MCU channel starts it.
+            Mcu.control(Mcu.PLAY_PAUSE)
+            note("pressed play on Topway's MCU channel")
         } else {
             MediaHub.play()
             note("pressed play")

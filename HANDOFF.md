@@ -48,6 +48,9 @@ head unit does not work (see below): Dash's check screen replaces it, and the us
 - **The look:** classy over flashy. The user picked the calm "v3 classic" design over a showier one. The app must
   stay light and lagless: plain Android views, no AndroidX or Compose, nothing redrawn every frame.
 - **Ask first** before anything paid (e.g. buying Headunit Reloaded).
+- **Topway's MCU channel (TWUtil) is allowed** since 2026-12-09 ("You may use whatever channel necessary"). Dash
+  opens only the main channel. Channel 8 (the Bluetooth module's own line) stays shut: opening it broke pairing on a
+  Topway TW11 until it was closed again, and nothing needs it. Dash writes only on a button press or auto-play.
 - **Don't build a demo music-player app** for screenshots; the user turned that down.
 - **Git:** this repo is the user's personal repo `arvinabedi/car-launcher`, public (so its releases page is too). Commit to `main` and push
   once a change works on the unit, and only when the user says so (2026-12-08: "Don't push it till i tell you
@@ -117,11 +120,26 @@ everything fits.
      clear the song. On some units the Bluetooth sound bypasses Android, so `isMusicActive` never turns true: until
      it has once with a Topway song showing (prefs `bt_audio_seen`), such a song counts as playing and play/pause
      toggles.
-  With 3 and 4 the buttons send media keys, as a steering wheel would. For a broadcast song, play/pause sends an
+     1.7 on the unit (2026-12-09): 7 asks, 0 answers, no phone name; this unit's `com.tw.bt` has no `GET_ID3_INFO` in
+     its code, so the asking only runs when the MCU channel can't open. Since 1.8 the song title comes from
+     Topway's MCU channel (`Mcu.kt`): `com.tw.bt` writes it to the unit's display message 0x9f00 (arg1 = 8, obj =
+     title, "Not Provided" when none, which clears the song after 3 s), on the main channel, as on the TW11. No
+     artist comes this way, so the cover lookup takes a result only when its title matches exactly. The first title
+     is also a sign of the phone for auto-play, as are its contacts syncing (`com.unisound.intent.action.SYNC_CONTACTS`,
+     `com.aispeech.action.CONTACTS_SYNC_SUCCESS`, `com.txznet.launcher.call.action.recv`, all heard on the unit) and
+     `com.android.bt.connected`; `com.android.bt.disconnected` clears the song. The channel is opened behind a
+     crash mark (prefs `mcu_opening` = version): if opening it ever stops Dash, it stays shut until Dash updates.
+  Since 1.8, with the Bluetooth app's song showing (or no song and no media session) and the MCU channel open, the
+  buttons write 0x9e08 there: 1 play/pause, 3 next, 4 previous; auto-play sends 1 when nothing is heard. Media
+  keys never reached `com.tw.bt` on the unit (user, 2026-12-09: "Nothing happens"). No source request (0x9e11) is
+  sent yet: on this unit the phone's sound already plays through Android (`isMusicActive` was true with music on),
+  and the check screen shows the MCU's source (0x0301) to decide whether one is needed.
+  Otherwise, with 3 and 4 the buttons send media keys, as a steering wheel would. For a broadcast song, play/pause sends an
   explicit PLAY or PAUSE chosen by `isMusicActive`, never a blind toggle. Whether `com.tw.bt` takes media keys is
   not known yet; DriveDeck says it works.
 - **Check screen** (hold the music card, `MusicCheck.build`): song now and its source, access state, media
-  sessions, media services, notifications showing, broadcasts heard, unit model/Android/RAM/low-memory flag, ADB
+  sessions, media services, notifications showing, broadcasts heard, since 1.8 the MCU channel's state, its last
+  messages and the commands sent (right under the song), unit model/Android/RAM/low-memory flag, ADB
   state and IP, Bluetooth-looking and music-looking apps, their widgets, broadcast names found in their code,
   Settings and system properties with music words; since 1.5 also phone-link apps, USB host/accessory, free
   storage, and the apps that start with the unit (BOOT_COMPLETED receivers). Buttons: allow music info, app info (Android 13+: ⋮ → Allow
@@ -140,7 +158,7 @@ everything fits.
   "take me" panel ("Forget nav"). Don't bring them back unasked.
 - **Code:** `Theme.kt` (palette, fonts, sky, small view helpers), `HomeUi.kt` (layout and ticking),
   `Apps.kt` (slots, launching, app list), `Media.kt` (media sessions and cover lookup), `MusicCheck.kt`
-  (broadcasts and the check screen), `AutoPlay.kt`, `Speed.kt` (GPS), `AppDrawer.kt` (app grid and chooser),
+  (broadcasts and the check screen), `Mcu.kt` (Topway's MCU channel), `AutoPlay.kt`, `Speed.kt` (GPS), `AppDrawer.kt` (app grid and chooser),
   `MainActivity.kt`.
 - **Design reference:** the Claude Design canvas https://claude.ai/artifact/5DEMwhX7roFDckGvqjPJJy. Board
   "MainV3" is what was built; "Main" is v1.
@@ -150,6 +168,11 @@ everything fits.
   song (the emulator runs without audio, so `isMusicActive` stays false). 1.7 tested on the emulator with
   `adb shell "am broadcast -a com.unisound.intent.action.SEND_ID3_INFO --es musicTitle 'A B' --es musicArtist 'C'"`
   (quote inside the shell string, or the remote shell splits the title and treats the rest as a package).
+  1.8: debug builds carry a stand-in `android.tw.john.TWUtil` (`app/src/debug`; on the unit the framework's own class
+  is found first, and release builds don't have it). Send a message in with
+  `adb shell "am broadcast -n app.dash.home/.FakeTwReceiver --es what 9f00 --ei arg1 8 --es text 'A song'"`;
+  writes show in `adb logcat -s FakeTW`. The debug build is signed with the debug key: uninstall the release one
+  on the emulator first.
 
 ## Installing on the unit
 
@@ -163,7 +186,12 @@ latest, so "latest release" still means Dash.
 
 ## Open work, in the user's order of interest
 
-1. **Song from the Bluetooth app.** 1.5 on the unit (2026-12-09): nothing heard at all, neither Topway's
+1. **Song from the Bluetooth app.** 1.8 (2026-12-09) reads the title from Topway's MCU channel and sends the
+   buttons there (see "Where the song comes from"). Not yet seen on the unit. From its check screen, read the
+   "Topway MCU channel" lines: whether it opened, which 0x9f00 messages arrive with which arg1, the source (0x0301)
+   while the phone plays, and whether the commands sent move the phone. If the phone plays but no sound comes
+   while the source isn't 8, try `write(0x9e11, 0xc0, 8)` before play, as the Sandero launcher does. Earlier:
+   1.5 on the unit (2026-12-09): nothing heard at all, neither Topway's
    `com.android.getelementattrrsp` nor the two `com.txznet.launcher.btmusic.action.*` names in `com.tw.bt`'s code.
    Six reports of this same unit (Allwinner T3 p1, `init.svc.gocsdk` running, `/dev/tw`, `/dev/zj_bt_serial`) in
    LazarC11/TheCarLauncher's issues show no launcher getting the song there yet. 1.6 casts a wide net: it reads the
