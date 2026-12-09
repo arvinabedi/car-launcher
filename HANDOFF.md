@@ -142,9 +142,18 @@ allow music info, and allow location.
 
 ## Open work, in the user's order of interest
 
-1. **Song from the Bluetooth app (1.5, Topway broadcast).** Ask the user to skip a song once with 1.5. If the card
-   still says "Nothing playing", the check screen's "Broadcasts heard" lines show what Topway actually sent and
-   with which extras; adjust `Casts.songOf` to those keys. Also check that the cover lookup runs (it needs
+1. **Song from the Bluetooth app.** 1.5 on the unit (2026-12-09): nothing heard at all, neither Topway's
+   `com.android.getelementattrrsp` nor the two `com.txznet.launcher.btmusic.action.*` names in `com.tw.bt`'s code.
+   Six reports of this same unit (Allwinner T3 p1, `init.svc.gocsdk` running, `/dev/tw`, `/dev/zj_bt_serial`) in
+   LazarC11/TheCarLauncher's issues show no launcher getting the song there yet. 1.6 casts a wide net: it reads the
+   code of the Bluetooth app, the unit's own home screen and the `com.tw.*` apps (up to 10), listens for every
+   broadcast name in them (a found name counts only with a title/song/track/id3 key, never a bare "name"), polls
+   any property in their code named like a song title, and lists what their code uses (TWUtil, TWClient, a
+   messenger service, gocsdk, zj_bt), the properties with their values, content addresses and the /dev ports.
+   Never read the serial ports: the vendor app owns them and loses every byte read. If 1.6 still hears nothing,
+   the next step is the user's photo of those lines (and whether the stock home screen shows the song); the song
+   may travel over TWUtil or com.tw.core's exported MessengerService, whose message codes are unknown. Adjust
+   `Casts.songOf` to whatever keys show up. Also check that the cover lookup runs (it needs
    internet, e.g. a phone hotspot), that play/pause/next reach `com.tw.bt` as media keys, and that the play icon
    follows the music. If media keys don't reach it: `com.tw.bt` has an exported `.ATBluetoothReceiver`, but its
    actions aren't known.

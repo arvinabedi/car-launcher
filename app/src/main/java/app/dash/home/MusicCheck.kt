@@ -46,9 +46,13 @@ object Casts {
     var song: Song? = null
         private set
 
-    /** The last few broadcasts heard, newest first, for the check screen. */
+    /** The last few broadcasts heard, newest first and one line per name, for the check screen. */
     val heard = ArrayDeque<String>()
-    var found: List<String> = emptyList()
+
+    /** What reading the unit's own apps found: broadcast names, property names, content addresses, and what they use. */
+    class Scan(val apps: List<String>, val names: List<String>, val props: List<String>, val uris: List<String>, val marks: List<String>)
+
+    var scan = Scan(emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
         private set
     var listening = 0
         private set
@@ -90,12 +94,43 @@ object Casts {
         if (saved != null) watchAudio()
         register(ctx, receiver, KNOWN)
         worker.execute {
-            val names = try { discover(ctx) } catch (e: Throwable) { emptyList() }
+            val found = try { discover(ctx) } catch (e: Throwable) { null } ?: return@execute
             main.post {
-                found = names
-                register(ctx, foundReceiver, names.filter { it !in KNOWN })
+                scan = found
+                register(ctx, foundReceiver, found.names.filter { it !in KNOWN })
+                titleProps = found.props.filter { SONG_PROP.containsMatchIn(it) && !ARTIST_KEY.containsMatchIn(it) }
+                artistProps = found.props.filter { ARTIST_KEY.containsMatchIn(it) }
+                if (titleProps.isNotEmpty()) main.post(propWatch)
             }
         }
+    }
+
+    /** A broadcast or property from the unit's own apps, not a known player: it carries no play state of its own. */
+    private fun vendor(action: String) = action == TOPWAY || action !in KNOWN
+
+    // ---- Songs in system properties: some units' Bluetooth apps write the song there ----
+
+    private val SONG_PROP = Regex("title|song|id3|track", RegexOption.IGNORE_CASE)
+    private var titleProps = emptyList<String>()
+    private var artistProps = emptyList<String>()
+
+    private val propWatch = object : Runnable {
+        override fun run() {
+            val hit = titleProps.firstNotNullOfOrNull { key -> sysProp(key).trim().takeIf { usable(it) }?.let { key to it } }
+            if (hit != null && hit.second != song?.title) {
+                val artist = artistProps.firstNotNullOfOrNull { sysProp(it).trim().takeIf { a -> usable(a) } }.orEmpty()
+                song = Song(hit.second, artist, musicActive(), "property ${hit.first}")
+                MediaHub.changed()
+                watchAudio()
+            }
+            main.postDelayed(this, 2000)
+        }
+    }
+
+    fun sysProp(key: String): String = try {
+        Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, key) as? String ?: ""
+    } catch (e: Throwable) {
+        ""
     }
 
     private fun register(ctx: Context, r: BroadcastReceiver, actions: List<String>) {
@@ -117,8 +152,9 @@ object Casts {
         } catch (e: Throwable) {
             null
         }
+        heard.removeAll { it.startsWith("$action  ") } // a name sent every second keeps one line
         heard.addFirst("$action  ${describe(extras)}")
-        while (heard.size > 8) heard.removeLast()
+        while (heard.size > 10) heard.removeLast()
         when {
             action == TOPWAY -> AutoPlay.phoneHere("Topway's song broadcast")
             action == ACL_CONNECTED -> AutoPlay.phoneHere("Bluetooth connected")
@@ -134,8 +170,9 @@ object Casts {
             }
             return
         }
-        val next = songOf(action, extras) ?: return
-        if (action == TOPWAY) {
+        // Names found in the unit's code are unknown: only a key that clearly means the song counts there, not "name".
+        val next = songOf(action, extras, strict = action != TOPWAY && action !in KNOWN) ?: return
+        if (vendor(action)) {
             if (next.title.isEmpty()) return // the phone's first, empty answer: keep what shows
             song = next.copy(playing = musicActive())
             saved = null
@@ -159,7 +196,7 @@ object Casts {
             val playing = musicActive()
             val s = song
             when {
-                s != null && s.action == TOPWAY -> if (playing != s.playing) {
+                s != null && vendor(s.action) -> if (playing != s.playing) {
                     song = s.copy(playing = playing)
                     MediaHub.changed()
                 }
@@ -189,6 +226,7 @@ object Casts {
     }
 
     private val TITLE_KEY = Regex("title|track|song|name|id3", RegexOption.IGNORE_CASE)
+    private val STRICT_TITLE_KEY = Regex("title|track|song|id3", RegexOption.IGNORE_CASE)
     private val NOT_TITLE_KEY = Regex("artist|album|path|url|uri|pkg|package|device|addr|mac|class|action|state|status|time|duration|pos|id$|num|count|index|app", RegexOption.IGNORE_CASE)
     private val ARTIST_KEY = Regex("artist|singer|author|performer", RegexOption.IGNORE_CASE)
     private val PLAYING_KEY = Regex("play", RegexOption.IGNORE_CASE)
@@ -197,8 +235,9 @@ object Casts {
      * The song in a broadcast: a MediaMetadata in it, else text under a key like "title"/"track"/"song" and one like
      * "artist". An empty title means the song ended. Null when the broadcast says nothing about a song.
      */
-    private fun songOf(action: String, extras: Bundle?): Song? {
+    private fun songOf(action: String, extras: Bundle?, strict: Boolean = false): Song? {
         if (extras == null) return null
+        val titleKey = if (strict) STRICT_TITLE_KEY else TITLE_KEY
         var title: String? = null
         var artist = ""
         var playing = true
@@ -215,7 +254,7 @@ object Casts {
                     val text = value.toString().trim()
                     when {
                         ARTIST_KEY.containsMatchIn(key) -> if (usable(text)) artist = text
-                        TITLE_KEY.containsMatchIn(key) && !NOT_TITLE_KEY.containsMatchIn(key) && title.isNullOrEmpty() ->
+                        titleKey.containsMatchIn(key) && !NOT_TITLE_KEY.containsMatchIn(key) && title.isNullOrEmpty() ->
                             title = if (usable(text)) text else ""
                     }
                 }
@@ -244,39 +283,92 @@ object Casts {
         return parts.joinToString(", ").take(220)
     }
 
-    // ---- Finding the Bluetooth app's broadcast names in its code ----
+    // ---- Reading the unit's own apps: the Bluetooth app, the unit's home screen and the TW apps ----
 
     private val SHAPE = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+){2,}$")
-    private val WORDS = Regex("music|id3|track|song|meta|title|artist|avrcp|playstate|play_state|playinfo|playstatus", RegexOption.IGNORE_CASE)
+    private val PROP = Regex("^(sys|persist|rw)(\\.[a-zA-Z0-9_]+)+$")
+    private val WORDS = Regex("music|id3|track|song|meta|title|artist|album|avrcp|a2dp|play|getelement|bt|blue", RegexOption.IGNORE_CASE)
     private val SKIP = listOf("android.", "java.", "javax.", "kotlin.", "kotlinx.", "androidx.", "com.google.", "dalvik.", "org.", "sun.", "libcore.", "okhttp3.", "retrofit2.")
     private val FILE_END = setOf("java", "kt", "xml", "png", "jpg", "so", "class", "dex", "json", "txt", "mp3", "html", "db")
 
-    private fun discover(ctx: Context): List<String> {
+    /** Signs of how an app talks to the rest of the unit. */
+    private val MARKS = listOf(
+        "tw/john/TWUtil" to "TWUtil", "tw/john/TWClient" to "TWClient", "getelementattr" to "getelementattr",
+        "txznet" to "TXZ", "MessengerService" to "a messenger service", "gocsdk" to "gocsdk",
+        "goc_serial" to "goc_serial", "zj_bt" to "zj_bt",
+    )
+    private const val SCAN_VERSION = "2"
+
+    private class Sink {
+        val names = LinkedHashSet<String>()
+        val props = LinkedHashSet<String>()
+        val uris = LinkedHashSet<String>()
+        val marks = LinkedHashSet<String>()
+    }
+
+    private fun discover(ctx: Context): Scan {
         val pm = ctx.packageManager
         val bt = Apps.bluetoothPackage(ctx)
+        val home = try {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0).map { it.activityInfo.packageName }
+        } catch (e: Exception) {
+            emptyList()
+        }
+        val core = listOf("com.tw.core", "com.tw.service", "com.tw.coreservice", "com.tw.music")
         @Suppress("DEPRECATION")
         val apps = pm.getInstalledApplications(0)
-            .filter { it.packageName != ctx.packageName && it.packageName != "com.android.bluetooth" }
-            .filter { it.packageName == bt || Apps.looksBluetooth(it.packageName, MediaHub.appLabel(ctx, it.packageName)) }
-            .sortedBy { if (it.packageName == bt) 0 else 1 }
-            .take(4)
-        val key = apps.joinToString("|") { app ->
+            .filter { it.packageName != ctx.packageName && it.packageName != "com.android.bluetooth" && it.packageName != "com.android.settings" }
+            .mapNotNull { app ->
+                val pkg = app.packageName
+                val rank = when {
+                    pkg == bt -> 0
+                    pkg in home -> 1
+                    Apps.looksBluetooth(pkg, MediaHub.appLabel(ctx, pkg)) -> 2
+                    pkg in core -> 3
+                    pkg.startsWith("com.tw.") -> 4
+                    else -> return@mapNotNull null
+                }
+                rank to app
+            }
+            .sortedBy { it.first }
+            .map { it.second }
+            .take(10)
+        val key = SCAN_VERSION + "|" + apps.joinToString("|") { app ->
             val updated = try { pm.getPackageInfo(app.packageName, 0).lastUpdateTime } catch (e: Exception) { 0L }
             "${app.packageName}@$updated"
         }
         val prefs = ctx.dashPrefs()
+        fun saved(name: String) = prefs.getString(name, "").orEmpty().split('\n').filter { it.isNotEmpty() }
         if (prefs.getString("cast_scan", null) == key) {
-            return prefs.getString("cast_actions", "").orEmpty().split('\n').filter { it.isNotEmpty() }
+            return Scan(apps.map { it.packageName }, saved("cast_actions"), saved("cast_props"), saved("cast_uris"), saved("cast_marks"))
         }
         val names = LinkedHashSet<String>()
-        for (app in apps) scanApp(app, names)
-        val list = names.take(100)
-        prefs.edit().putString("cast_scan", key).putString("cast_actions", list.joinToString("\n")).apply()
-        return list
+        val props = LinkedHashSet<String>()
+        val uris = LinkedHashSet<String>()
+        val marks = ArrayList<String>()
+        for (app in apps) {
+            val sink = Sink()
+            scanApp(app, sink)
+            names += sink.names
+            props += sink.props
+            uris += sink.uris
+            if (sink.marks.isNotEmpty()) marks += "${app.packageName}: ${sink.marks.joinToString(", ")}"
+        }
+        // Names about music or Bluetooth first, so the cap never drops them.
+        val actions = names.sortedBy { if (WORDS.containsMatchIn(it)) 0 else 1 }.take(600)
+        val found = Scan(apps.map { it.packageName }, actions, props.take(200), uris.take(40), marks)
+        prefs.edit().putString("cast_scan", key)
+            .putString("cast_actions", found.names.joinToString("\n"))
+            .putString("cast_props", found.props.joinToString("\n"))
+            .putString("cast_uris", found.uris.joinToString("\n"))
+            .putString("cast_marks", found.marks.joinToString("\n"))
+            .apply()
+        return found
     }
 
-    /** Reads the app's code (classes*.dex in its APK, else its compiled .vdex/.odex) for broadcast-like names. */
-    private fun scanApp(app: ApplicationInfo, into: MutableSet<String>) {
+    /** Reads the app's code (classes*.dex in its APK, else its compiled .vdex/.odex) for names. */
+    private fun scanApp(app: ApplicationInfo, into: Sink) {
         val apk = File(app.sourceDir ?: return)
         var sawDex = false
         try {
@@ -300,7 +392,7 @@ object Casts {
     }
 
     /** Pulls runs of name-like characters out of the bytes, as the `strings` tool would. */
-    private fun scan(input: InputStream, into: MutableSet<String>) {
+    private fun scan(input: InputStream, into: Sink) {
         val buf = ByteArray(64 * 1024)
         val run = StringBuilder()
         while (true) {
@@ -308,30 +400,40 @@ object Casts {
             if (n < 0) break
             for (i in 0 until n) {
                 val c = buf[i].toInt() and 0xFF
-                val ok = c in 'a'.code..'z'.code || c in 'A'.code..'Z'.code || c in '0'.code..'9'.code || c == '.'.code || c == '_'.code || c == '-'.code
+                val ok = c in 'a'.code..'z'.code || c in 'A'.code..'Z'.code || c in '0'.code..'9'.code ||
+                    c == '.'.code || c == '_'.code || c == '-'.code || c == '/'.code || c == ':'.code
                 if (ok && run.length < 120) {
                     run.append(c.toChar())
                 } else {
-                    if (run.length >= 10) consider(run, into)
+                    if (run.length >= 7) consider(run, into)
                     run.setLength(0)
                 }
             }
         }
-        if (run.length >= 10) consider(run, into)
+        if (run.length >= 7) consider(run, into)
     }
 
-    private fun consider(run: StringBuilder, into: MutableSet<String>) {
+    private fun consider(run: StringBuilder, into: Sink) {
         var s = run.toString()
         // In a .dex, each string follows its length; when that length byte is itself a letter, drop it.
         if (s.length >= 2 && s[0].code == s.length - 1) s = s.substring(1)
-        s = s.trim('-', '.', '_')
-        if (s.length !in 10..100 || !SHAPE.matches(s) || !WORDS.containsMatchIn(s)) return
+        for ((needle, mark) in MARKS) if (needle in s) into.marks += mark
+        if (s.startsWith("content://")) {
+            if (s.length in 12..100) into.uris += s
+            return
+        }
+        s = s.trim('-', '.', '_', '/', ':')
+        if ('/' in s || ':' in s) return
+        if (s.length in 7..80 && PROP.matches(s)) {
+            into.props += s
+            return
+        }
+        if (s.length !in 10..100 || !SHAPE.matches(s)) return
         if (SKIP.any { s.startsWith(it) }) return
         val last = s.substringAfterLast('.')
         if (last.lowercase() in FILE_END) return
         if (last.first().isUpperCase() && last.any { it.isLowerCase() } && '_' !in last) return // a class name
-        if (s.split('.').any { it.isEmpty() }) return
-        into.add(s)
+        into.names += s
     }
 }
 
@@ -428,9 +530,37 @@ object MusicCheck {
             emptyList()
         }
         out += "Music widgets: " + if (widgets.isEmpty()) "none" else widgets.take(6).joinToString(", ")
-        val found = Casts.found
-        out += "Broadcast names found in their code: ${found.size}" + if (found.isEmpty()) "" else ":"
-        found.take(24).forEach { out += "   $it" }
+        val home = try {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)
+                .map { it.activityInfo.packageName }.filter { it != ctx.packageName }
+        } catch (e: Exception) {
+            emptyList()
+        }
+        out += "Unit's own home screen: " + if (home.isEmpty()) "none found" else home.joinToString(", ") { "${MediaHub.appLabel(ctx, it)} ($it)" }
+
+        // Reading their code: how the Bluetooth app might hand the song to the unit's own home screen.
+        val scan = Casts.scan
+        out += "Code read: " + if (scan.apps.isEmpty()) "not yet (open this screen again in a minute)" else scan.apps.joinToString(", ")
+        scan.marks.forEach { out += "   uses: $it" }
+        val musical = scan.names.filter { Regex("music|song|title|id3|track|meta|artist|album|play|\\.bt|bt\\.|blue|a2dp|avrcp|getelement", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+        out += "Broadcast names in their code: ${scan.names.size}, Dash listens for all" + if (musical.isEmpty()) "" else "; about music or Bluetooth:"
+        musical.take(24).forEach { out += "   $it" }
+        val values = props.mapNotNull { Regex("^\\[(.+?)\\]: \\[(.*)\\]$").find(it)?.destructured?.let { (k, v) -> k to v } }.toMap()
+        val inCode = scan.props.map { it to values[it].orEmpty() }
+        val set = inCode.filter { it.second.isNotEmpty() }
+        out += "Properties in their code: ${inCode.size}, ${set.size} set" + if (set.isEmpty()) "" else ":"
+        set.sortedBy { if (Regex("bt|music|song|title|id3|tw", RegexOption.IGNORE_CASE).containsMatchIn(it.first)) 0 else 1 }
+            .take(24).forEach { (k, v) -> out += "   $k=${v.take(60)}" }
+        val unset = inCode.filter { it.second.isEmpty() && Regex("bt|music|song|title|id3|artist|play", RegexOption.IGNORE_CASE).containsMatchIn(it.first) }
+        if (unset.isNotEmpty()) out += "   not set now: " + unset.take(12).joinToString(", ") { it.first }
+        out += "Content addresses in their code: " + if (scan.uris.isEmpty()) "none" else ""
+        scan.uris.take(10).forEach { out += "   $it" }
+        out += "Ports: " + ports()
+        val btProps = props.filter { Regex("\\.bt\\.|bluetooth|goc|\\.zj\\.|\\.tw\\.|id3|a2dp|avrcp", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+            .filter { !Regex("boottime|init\\.svc\\.bluetooth", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+        out += "Unit properties (Bluetooth, TW): " + if (btProps.isEmpty()) "none" else ""
+        btProps.take(16).forEach { out += "   $it" }
 
         // For Android Auto: an app made for the unit that links the phone, and whether its USB port can run one.
         val linkWords = Regex("link|carplay|autokit|easyconn|headunit|android ?auto|gearhead|mirror|projection", RegexOption.IGNORE_CASE)
@@ -470,6 +600,21 @@ object MusicCheck {
         }
     } catch (e: Exception) {
         emptyList()
+    }
+
+    /** The unit's own ports in /dev (serial lines, the TW bus), with what Dash may do with them; plain ttyS ports left out. */
+    private fun ports(): String = try {
+        val list = File("/dev").listFiles()
+            ?.filter { Regex("serial|^tw|bt|goc|zj|mcu|can", RegexOption.IGNORE_CASE).containsMatchIn(it.name) }
+            ?.sortedBy { it.name }
+            ?.take(16)
+        when {
+            list == null -> "can't list"
+            list.isEmpty() -> "none"
+            else -> list.joinToString(", ") { it.name + " " + (if (it.canRead()) "r" else "-") + (if (it.canWrite()) "w" else "-") }
+        }
+    } catch (e: Exception) {
+        "can't list"
     }
 
     private fun getprop(): List<String> = try {
