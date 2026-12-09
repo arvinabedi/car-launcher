@@ -130,9 +130,8 @@ everything fits.
      Topway's MCU channel (`Mcu.kt`): `com.tw.bt` writes it to the unit's display message 0x9f00 (arg1 = 8, obj =
      title, "Not Provided" when none, which clears the song after 3 s), on the main channel, as on the TW11. No
      artist comes this way, so the cover lookup takes a result only when its title matches exactly. 1.8 on the
-     unit (2026-12-09): title shown, buttons work, no artist or cover. 1.10 listens to 0x9e00-0x9e1f and 0x9f00-0x9f1f
-     too (falls back to the four ids if refused) and lists every text heard, in case the artist travels on one; and
-     with a title alone (`ArtLookup`) takes a cover and an artist only when Deezer's and Apple's first song with that
+     unit (2026-12-09): title shown, buttons work, no artist or cover. 1.10-1.11 listened to 0x9e00-0x9e1f and 0x9f00-0x9f1f
+     too, in case the artist traveled on one (undone in 1.12, see below); and 1.10 on, a title alone (`ArtLookup`) takes a cover and an artist only when Deezer's and Apple's first song with that
      title name the same artist, or the one service that answers has the title by one artist only ("Delam Tange":
      Majid Razavi vs Ashvan, none shown; "Blinding Lights": The Weeknd). The check screen's "Cover lookup" line
      shows each service's answer, which tells whether the unit can reach them from its network.
@@ -142,7 +141,15 @@ everything fits.
      the agreement rule can still name the wrong singer (asked the user which it was). Last real path: com.tw.bt's
      TXZ music pair (`com.txznet.launcher.btmusic.action.send/recv`), never heard unasked; 1.11 lists the short
      lowercase names in com.tw.bt's code (like `bluetooth.contact`, the `action` value of its contacts message) to
-     find the request it answers with the song. The first title
+     find the request it answers with the song.
+     1.12 (2026-12-09): after a Telegram voice message the card stuck on its sender ("Dad") through restarts, and
+     on 1.11 the buttons stopped working. The phone side was ruled out (music app played, Telegram's player closed).
+     Likely cause: 1.10/1.11's wide listening (0x9e00-0x9e1f, 0x9f00-0x9f1f) took the Bluetooth app's commands
+     (0x9e08) from it or made opening fail, leaving the channel shut while the saved title came back on each start.
+     So: back to 1.9's four ids (never listen to 0x9e08); the open is retried after one unfinished try and shut
+     after two (prefs `mcu_tries_<version>`); titles are no longer kept across restarts (`tw_title` removed);
+     a Bluetooth title clears after 60 s without sound (only where `bt_audio_seen`) and returns after 3 s of sound
+     unless a new title comes first. Not yet confirmed on the unit which cause it was. The first title
      is also a sign of the phone for auto-play, as are its contacts syncing (`com.unisound.intent.action.SYNC_CONTACTS`,
      `com.aispeech.action.CONTACTS_SYNC_SUCCESS`, `com.txznet.launcher.call.action.recv`, all heard on the unit) and
      `com.android.bt.connected`; `com.android.bt.disconnected` clears the song. The channel is opened behind a

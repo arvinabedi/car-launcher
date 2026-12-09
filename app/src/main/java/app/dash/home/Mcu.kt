@@ -23,13 +23,12 @@ object Mcu {
     private const val SOURCE = 0x0301
     private const val APP = 0x9e00
     private const val BT = 8
-    private val NARROW = shortArrayOf(SOURCE.toShort(), 0x0302, APP.toShort(), DISPLAY.toShort())
-
     /**
-     * Also the rest of the apps' messages (0x9e00-0x9e1f) and the display's (0x9f00-0x9f1f), only listened to: the
-     * title comes on 0x9f00, and the artist may come on one of these. Every message here reaches every listener.
+     * Only these four. 1.10 and 1.11 also listened to 0x9e00-0x9e1f and 0x9f00-0x9f1f, hoping for the artist; on the
+     * unit the title then stuck and the buttons stopped reaching the Bluetooth app (2026-12-09), so a listener on its
+     * command messages (0x9e08 among them) may take them from it. Never listen to 0x9e08.
      */
-    private val WIDE = (listOf(SOURCE, 0x0302) + (0x9e00..0x9e1f) + (0x9f00..0x9f1f)).map { it.toShort() }.toShortArray()
+    private val IDS = shortArrayOf(SOURCE.toShort(), 0x0302, APP.toShort(), DISPLAY.toShort())
 
     const val PLAY_PAUSE = 1
     const val NEXT = 3
@@ -58,15 +57,19 @@ object Mcu {
     private val clock = SimpleDateFormat("HH:mm:ss", Locale.ROOT)
 
     /**
-     * Opens the main channel once. If opening it ever takes Dash down, Dash would restart into the same crash; so a
-     * mark is written first and cleared after, and a mark left from a crash keeps the channel shut until Dash updates.
+     * Opens the main channel once. If opening it ever takes Dash down, Dash would restart into the same crash; so each
+     * try is counted first and the count cleared after. Two tries in a row that never finished keep the channel shut
+     * until Dash updates; a single one (the unit switched off mid-start, say) is tried again.
      */
     fun start(ctx: Context) {
         if (ok || util != null) return
         val prefs = ctx.dashPrefs()
         val version = try { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName.orEmpty() } catch (e: Exception) { "?" }
-        if (prefs.getString("mcu_opening", null) == version) {
-            state = "shut: opening it stopped Dash last time"
+        val key = "mcu_tries_$version"
+        val tries = prefs.getInt(key, 0)
+        prefs.edit().remove("mcu_opening").apply() // 1.8-1.11's mark
+        if (tries >= 2) {
+            state = "shut: opening it stopped Dash twice"
             return
         }
         val c = try {
@@ -75,12 +78,10 @@ object Mcu {
             state = "not on this unit"
             return
         }
-        prefs.edit().putString("mcu_opening", version).commit()
+        prefs.edit().putInt(key, tries + 1).commit()
         try {
             val u = c.getConstructor().newInstance()
-            val open = c.getMethod("open", ShortArray::class.java)
-            var r = open.invoke(u, WIDE) as? Int ?: -1
-            if (r != 0) r = open.invoke(u, NARROW) as? Int ?: -1 // the wide list refused: the title's four
+            val r = c.getMethod("open", ShortArray::class.java).invoke(u, IDS) as? Int ?: -1
             if (r != 0) {
                 state = "open failed ($r)"
             } else {
@@ -96,7 +97,7 @@ object Mcu {
             state = "open failed: ${(e.cause ?: e).javaClass.simpleName}"
             Log.w("Dash", "TWUtil", e)
         }
-        prefs.edit().remove("mcu_opening").apply()
+        prefs.edit().remove(key).apply()
     }
 
     private fun onMessage(msg: Message) {

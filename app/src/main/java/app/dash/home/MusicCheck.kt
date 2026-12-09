@@ -136,9 +136,9 @@ object Casts {
         appContext = ctx.applicationContext
         Mcu.start(ctx)
         val prefs = ctx.dashPrefs()
-        saved = prefs.getString("tw_title", null)?.let { Song(it, prefs.getString("tw_artist", "").orEmpty(), true, TOPWAY) }
+        // Titles aren't kept across a restart any more: a stale one ("Dad", 2026-12-09) came back with every start.
+        prefs.edit().remove("tw_title").remove("tw_artist").apply()
         audioSeen = prefs.getBoolean("bt_audio_seen", false)
-        if (saved != null) watchAudio()
         register(ctx, receiver, KNOWN)
         worker.execute {
             val found = try { discover(ctx) } catch (e: Throwable) { null } ?: return@execute
@@ -238,7 +238,6 @@ object Casts {
         if (s != null && s.action == MCU && s.title == title) return
         song = Song(title, "", vendorPlaying(), MCU)
         saved = null
-        appContext?.dashPrefs()?.edit()?.putString("tw_title", title)?.putString("tw_artist", "")?.apply()
         watchAudio()
         MediaHub.changed()
     }
@@ -266,7 +265,6 @@ object Casts {
         if (s != null && s.action == SONG && s.title == title && s.artist == shownArtist) return
         song = Song(title, shownArtist, vendorPlaying(), SONG)
         saved = null
-        appContext?.dashPrefs()?.edit()?.putString("tw_title", title)?.putString("tw_artist", shownArtist)?.apply()
         watchAudio()
         MediaHub.changed()
     }
@@ -361,7 +359,6 @@ object Casts {
             if (next.title.isEmpty()) return // the phone's first, empty answer: keep what shows
             song = next.copy(playing = vendorPlaying())
             saved = null
-            appContext?.dashPrefs()?.edit()?.putString("tw_title", next.title)?.putString("tw_artist", next.artist)?.apply()
             watchAudio()
         } else {
             song = if (next.title.isEmpty()) null else next
@@ -371,9 +368,12 @@ object Casts {
 
     private var appContext: Context? = null
 
-    /** The last Topway song, from before Dash restarted: shown once music plays, until the unit names a song. */
+    /** The Bluetooth song cleared after a minute of silence: back once music plays (up to 10 minutes), unless a new one comes. */
     private var saved: Song? = null
     private var waited = 0
+    private var silent = 0
+    private var heardFor = 0
+    private const val SILENCE_S = 60
 
     /** Topway sends no play state, so it is read from the audio actually playing, once a second while needed. */
     private val audioWatch = object : Runnable {
@@ -386,17 +386,38 @@ object Casts {
             }
             val playing = if (s != null && vendor(s.action)) vendorPlaying() else active
             when {
-                s != null && vendor(s.action) -> if (playing != s.playing) {
-                    song = s.copy(playing = playing)
-                    MediaHub.changed()
+                s != null && vendor(s.action) -> {
+                    if (playing != s.playing) {
+                        song = s.copy(playing = playing)
+                        MediaHub.changed()
+                    }
+                    // A voice message names its sender and then stays as the phone's last title ("Dad", 2026-12-09):
+                    // after a minute without sound the Bluetooth app's title goes, and comes back if the music does.
+                    if (audioSeen && isBluetooth(s.action) && !active) {
+                        if (++silent >= SILENCE_S) {
+                            song = null
+                            saved = s
+                            waited = 0
+                            heardFor = 0
+                            silent = 0
+                            MediaHub.changed()
+                        }
+                    } else {
+                        silent = 0
+                    }
                 }
+                // Music again: the last title returns after 3 s of sound, unless the Bluetooth app names a new one first.
                 s == null && saved != null -> if (playing) {
-                    song = saved
-                    saved = null
-                    MediaHub.changed()
+                    if (++heardFor >= 3) {
+                        song = saved
+                        saved = null
+                        MediaHub.changed()
+                    }
                 } else if (++waited > 600) {
                     saved = null // ten minutes without music: stop looking
                     return
+                } else {
+                    heardFor = 0
                 }
                 else -> return
             }
