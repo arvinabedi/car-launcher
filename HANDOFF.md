@@ -131,7 +131,7 @@ everything fits.
      title, "Not Provided" when none, which clears the song after 3 s), on the main channel, as on the TW11. No
      artist comes this way, so the cover lookup takes a result only when its title matches exactly. 1.8 on the
      unit (2026-12-09): title shown, buttons work, no artist or cover. 1.10-1.11 listened to 0x9e00-0x9e1f and 0x9f00-0x9f1f
-     too, in case the artist traveled on one (undone in 1.12, see below); and 1.10 on, a title alone (`ArtLookup`) takes a cover and an artist only when Deezer's and Apple's first song with that
+     too, in case the artist traveled on one (undone in 1.12, see below); and from 1.10 on, with a title alone (`ArtLookup`), Dash takes a cover and an artist only when Deezer's and Apple's first song with that
      title name the same artist, or the one service that answers has the title by one artist only ("Delam Tange":
      Majid Razavi vs Ashvan, none shown; "Blinding Lights": The Weeknd). The check screen's "Cover lookup" line
      shows each service's answer, which tells whether the unit can reach them from its network.
