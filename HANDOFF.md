@@ -58,22 +58,28 @@ head unit does not work (see below): Dash's check screen replaces it, and the us
 
 ## What exists: Dash (this repo)
 
-A home-screen app (`app.dash.home`), about 390 KB, designed at 1280×720 and scaled to the screen with
-`s = min(w/1280, h/720)`. At the unit's 1024×600 that is 0.8; checked on the emulator with `wm size 1024x600`, and
-everything fits.
+A home-screen app (`app.dash.home`), about 410 KB. Since 2.0 it is designed at the unit's own 1024×600 and scaled
+to other screens with `s = min(w/1024, h/600)`; checked on the emulator with `wm size 1024x600`.
 
-- **Home:** date with the weather beside it, a big thin clock with a seconds line, a line with heading and trip
-  (`NE 42°  ·  12.4 KM  ·  0:23`), and GPS speed in km/h with a 0–180 bar ("—" until GPS has a fix).
-- **Sky:** night, dawn, day and dusk follow the real sun for the car's position (`Sky.kt`, worked out offline;
-  night once the sun is 6° under, day once it's 8° up). The moon shows tonight's real phase. Before the first
-  position it falls back to fixed hours. The sky is drawn once into a cached bitmap and repainted only when the
-  scene or the moon changes. At night a 22 % dark layer sits over the home screen (`Palette.NIGHT_DIM`), and every
-  3–8 minutes a faint shooting star crosses the upper sky (`StreakView`, under a second, only while Dash shows).
-  1.9 (2026-12-09, user: the time of day "doesn't work" on the unit): the day sky was dark slate with a pale sun,
-  which reads as night with a moon on the car screen, so day is now a soft blue sky with a warm sun. If the unit's
-  time zone is more than 3 h from the one the longitude suggests (a head unit left on China's zone or UTC with
-  the clock set by hand), the sun is read from the clock's face (`Sky.sunTime`). The check screen's "Sky:" line
-  shows the scene, the sun's height, the position and the time zone.
+- **Home, "Big type"** (2.0, 2026-12-09; the user picked it from three directions on the canvas below, then
+  items 1-5 of its improvements plus the gestures and the slide): top left the time, then "Wed 9 Dec · 3° clear";
+  top right the speed (tap: drive view, hold: speed alert). In the middle a small label (source and state,
+  "BLUETOOTH · PLAYING" / "PAUSED"), the song's title as large as it fits (`BigTitle`: 200 px down to 64 px, one or
+  two lines, never broken inside a word) and the artist. Bottom left, nearest the driver: previous, play (96 px,
+  the accent colour), next. Bottom right: four round icon buttons, Bluetooth, Phone, Apps, Settings. With nothing
+  playing the clock takes the title's place ("NOTHING PLAYING", the full date under it) and the header hides its
+  time. Paused: the title dims to 55 % toward the background. Tap the title for play/pause (it pulses), swipe it
+  for next/previous, hold it for the check screen; a new song slides in the way the last swipe went (left when no
+  swipe in the last 4 s). Fonts are the system's Roboto (Black for the title, nothing bundled); the check screen,
+  drawer and pickers keep Barlow.
+- **Colours** (`HomeUi.lookFor`): night navy `#0F1424` with an amber play button, day bone `#ECE7DD` with an ink
+  one; day while `Sky.scene` says the sun is 8°+ up at the car's position, night otherwise (dawn and dusk too).
+  With a cover, its colour (`CoverColor`) tints everything: deep (HSV value 0.16) after dark, pale (0.92) by day,
+  the play button in its hue. Changes ease over 600 ms. Grey text is a plain per-channel mix, never
+  `ArgbEvaluator`: since Android 8 that blends in linear light and made day text 2.2:1. The painted landscape,
+  moon, shooting stars and cover glow of 1.x are gone (`SceneView`, `StreakView`, `GlowView`, `SwipeRow` deleted);
+  `Sky.kt` still decides day or night and keeps the 1.9 wrong-time-zone guard (`Sky.sunTime`, the check screen's
+  "Sky:" line).
 - **Position** (`Place` in `Speed.kt`): stored rounded to ~100 m in the app's prefs, updated after 5 km, seeded
   from the last known location. Used for the sky and the weather only.
 - **Weather** (`Weather.kt`): Open-Meteo, free, no key, position rounded to ~1 km, checked at most every 30
@@ -82,27 +88,22 @@ everything fits.
   fix while Dash is on screen; time spent in another app is bridged as a straight line (Android limits GPS for
   apps in the background, and a foreground service isn't worth it). Heading comes from the GPS bearing above
   8 km/h. Neither has been tried with a real GPS: the emulator always reports bearing 0.
-- **Drive view:** tap the speed. Huge speed over a dimmed sky, heading and trip under it, clock in the corner.
+- **Drive view:** tap the speed. Huge speed on the screen's colour, heading and trip under it, clock in the corner.
   Tap anywhere, Back or Home to leave.
 - **Speed alert:** on at 120 km/h by default (the user's choice). Hold the speed to change it: OFF, 50, 80, 100,
   120, 140 (prefs key `speed_limit`).
-  The limit shows as an amber tick on both speed bars; above it the speed and bars turn amber. It turns back
+  The limit shows as an amber tick on the drive view's bar; above it the speed and the bar turn amber. It turns back
   only below the limit, so a speed sitting on it doesn't flicker. Back or Home close the panel.
 - **Start-up moment** (`HomeUi.intro`, triggered in `MainActivity`): the screen fades up from dark, then the
-  clock side, the cards and the dock rise into place (about 1.5 s). It plays when Dash starts within 10 minutes
+  top, the title and the buttons rise into place (about 1.5 s). It plays when Dash starts within 10 minutes
   of boot, or when the screen wakes after 60+ seconds off (most units sleep with the ignition). A minute into
   screen-off a dark curtain goes up, so the screen wakes to dark rather than the old frame. Tested on the
   emulator with a reboot and with KEYCODE_SLEEP / KEYCODE_WAKEUP; how the real unit sleeps is not known yet.
 - **No Android Auto card** since 1.4: the user said it doesn't work and isn't needed. Open Headunit, if installed,
   is in Apps.
-- **Music card** (the whole right side since 1.4): the cover fills the card, the song sits over a dark fade at its
-  foot (title up to two lines, artist, progress, prev/play/next in 76×84 touch areas). Without a cover: a thin ring
-  with a note. When the playing app sends no cover, Dash looks one up online by artist and title: Deezer first,
-  then iTunes. Tap opens the playing app, swipe left/right skips, hold opens the check screen. The label and
-  progress bar take the cover's main colour (`CoverColor`), champagne for grey covers. Behind the card, a soft
-  oval of light in the cover's colours reaches about 150 past each edge (`GlowView`: 3x3 average colours at an
-  even brightness, painted once per song). The user found an early version that hugged the card's edges "fake";
-  keep it a wide, soft bloom with no edge.
+- **Cover** (2.0): a 48 px thumbnail beside the label when there is one; its colour tints the screen (above).
+  When the playing app sends no cover, Dash looks one up online by artist and title: Deezer first, then iTunes
+  (title-only rules in `ArtLookup`, below).
 - **Where the song comes from** (`MediaHub.publish`, first with a song wins, playing before paused):
   1. every active media session (needs notification access, `MediaListener` shown as "Dash music info"); each
      session is watched, not only the first one (1.3 looked only at the first, a bug if the radio came first);
@@ -162,7 +163,7 @@ everything fits.
   Otherwise, with 3 and 4 the buttons send media keys, as a steering wheel would. For a broadcast song, play/pause sends an
   explicit PLAY or PAUSE chosen by `isMusicActive`, never a blind toggle. Whether `com.tw.bt` takes media keys is
   not known yet; DriveDeck says it works.
-- **Check screen** (hold the music card, `MusicCheck.build`): song now and its source, access state, media
+- **Check screen** (hold the title since 2.0, the music card before; `MusicCheck.build`): song now and its source, access state, media
   sessions, media services, notifications showing, broadcasts heard, since 1.8 the MCU channel's state, its last
   messages and the commands sent (right under the song), unit model/Android/RAM/low-memory flag, ADB
   state and IP, Bluetooth-looking and music-looking apps, their widgets, broadcast names found in their code,
@@ -173,20 +174,22 @@ everything fits.
   Dash watches for the phone for 2 minutes. On the first sign of it (Topway's song broadcast, even an empty one,
   `ACL_CONNECTED`, or A2DP sink connected), it waits 5 s, then presses play once unless `isMusicActive`. Without a
   sign nothing is pressed, so the radio or a USB player never starts by surprise. On by default; hold the play
-  button to toggle it (prefs `auto_play`; the card's label says which for 2.6 s). The check screen logs the last
+  button to toggle it (prefs `auto_play`; the label above the title says which for 2.6 s). The check screen logs the last
   steps. Tested on the emulator (sleep 63 s, wake, Topway broadcast → "pressed play"); not yet on the unit.
-- **Dock:** Bluetooth, Phone, Apps, Settings (the user had Maps and Music removed on 2026-12-09; the unit has no
-  maps app since its factory reset). Hold Bluetooth or Phone to choose their app. Bluetooth falls back to the
-  installed app whose name looks like Bluetooth or "BT". Hold Settings to open the home-app chooser. Tapping the
-  music card with nothing playing opens the Bluetooth app.
+- **App buttons:** Bluetooth, Phone, Apps, Settings, round icons bottom right since 2.0 (the user had Maps and
+  Music removed on 2026-12-09; the unit has no maps app since its factory reset). Hold Bluetooth or Phone to choose
+  their app. Bluetooth falls back to the installed app whose name looks like Bluetooth or "BT". Hold Settings to
+  open the home-app chooser. With nothing playing, tapping the clock sends play (to the phone over the MCU channel).
 - **Dropped on 2026-12-09, at the user's word:** a next-turn line from navigation notifications and a Home/Work
   "take me" panel ("Forget nav"). Don't bring them back unasked.
-- **Code:** `Theme.kt` (palette, fonts, sky, small view helpers), `HomeUi.kt` (layout and ticking),
+- **Code:** `Theme.kt` (palette, fonts, scenes, small view helpers), `HomeUi.kt` (layout, colours, ticking),
+  `BigTitle.kt` (the fitting title),
   `Apps.kt` (slots, launching, app list), `Media.kt` (media sessions and cover lookup), `MusicCheck.kt`
   (broadcasts and the check screen), `Mcu.kt` (Topway's MCU channel), `AutoPlay.kt`, `Speed.kt` (GPS), `AppDrawer.kt` (app grid and chooser),
   `MainActivity.kt`.
-- **Design reference:** the Claude Design canvas https://claude.ai/artifact/5DEMwhX7roFDckGvqjPJJy. Board
-  "MainV3" is what was built; "Main" is v1.
+- **Design reference:** since 2.0 the canvas "Dash: new look" https://claude.ai/artifact/BZ6UFkrd9GjcesktGieD8q:
+  row "Big type, improved" (C2 boards) is what was built, minus the Persian-title board (not picked). The 1.x look
+  ("MainV3") is on https://claude.ai/artifact/5DEMwhX7roFDckGvqjPJJy.
 - **Tested on the emulator** at 1280×720 and 1024×600, Topway song via `am broadcast -a
   com.android.getelementattrrsp --es title … --es artist …`. The unit ran 1.3 and 1.4. On 1.5 these are still
   untested: the Topway song on the real unit, the media keys reaching `com.tw.bt`, and the restore of the saved
@@ -202,7 +205,7 @@ everything fits.
 ## Installing on the unit
 
 No adb (see above). The user installs the APK from the repo's latest release on the unit itself (or from a USB
-stick), over the old one; it's signed with the same key. Then: press Home → Dash → Always, tap the music card to
+stick), over the old one; it's signed with the same key. Then: press Home → Dash → Always, tap the title (or, before 2.0, the music card) to
 allow music info, and allow location.
 
 The releases page also holds one release that isn't Dash: `ccloud-hu-2.0.0`, a head-unit build of the

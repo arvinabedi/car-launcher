@@ -330,6 +330,14 @@ object MediaHub {
         null
     }
 
+    /** Where the song shown comes from, in a word for the home screen: "Bluetooth", or the playing app's name. */
+    fun sourceName(context: Context): String = when (via) {
+        Via.CAST -> "Bluetooth"
+        Via.NOTE -> note?.pkg?.let { appLabel(context, it) } ?: "Phone"
+        Via.SESSION -> active?.packageName?.let { appLabel(context, it) } ?: "Music"
+        null -> ""
+    }
+
     /** Opens the app behind what's playing (the Bluetooth app, the radio, a player). False when nothing is playing. */
     fun openPlayingApp(context: Context): Boolean {
         val n = note
