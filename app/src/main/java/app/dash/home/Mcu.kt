@@ -22,13 +22,16 @@ object Mcu {
     private const val BT_CONTROL = 0x9e08
     private const val SOURCE = 0x0301
     private const val APP = 0x9e00
+    private const val LIGHTS = 0x0204
     private const val BT = 8
     /**
      * Only these four. 1.10 and 1.11 also listened to 0x9e00-0x9e1f and 0x9f00-0x9f1f, hoping for the artist; on the
      * unit the title then stuck and the buttons stopped reaching the Bluetooth app (2026-12-09), so a listener on its
-     * command messages (0x9e08 among them) may take them from it. Never listen to 0x9e08.
+     * command messages (0x9e08 among them) may take them from it. Never listen to 0x9e08. 0x0204 (the headlights,
+     * 2.1) is the MCU's own news like 0x0301; the stock home screen still showed the song while Dash listened to
+     * 0x9f00, so a message Dash listens to still reaches the unit's own apps.
      */
-    private val IDS = shortArrayOf(SOURCE.toShort(), 0x0302, APP.toShort(), DISPLAY.toShort())
+    private val IDS = shortArrayOf(SOURCE.toShort(), 0x0302, APP.toShort(), DISPLAY.toShort(), LIGHTS.toShort())
 
     const val PLAY_PAUSE = 1
     const val NEXT = 3
@@ -109,6 +112,10 @@ object Mcu {
         }
         when (id) {
             SOURCE -> source = msg.arg1
+            LIGHTS -> when (msg.arg1) {
+                1 -> Lights.set(true, "MCU 0x0204")
+                0 -> Lights.set(false, "MCU 0x0204")
+            }
             DISPLAY -> if (msg.arg1 == BT) {
                 val text = when (obj) {
                     is CharSequence -> obj.toString()

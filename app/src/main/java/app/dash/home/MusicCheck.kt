@@ -102,7 +102,13 @@ object Casts {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
 
-    private val KNOWN = PHONE_SIGNS + listOf(
+    /** ZLink's day and night messages from com.tw.service (OUT_DARK_START heard on the unit); the others are guesses. */
+    private val ZLINK_LIGHTS = listOf(
+        "com.zjinnova.zlink.action.OUT_DARK_START", "com.zjinnova.zlink.action.OUT_DARK_END",
+        "com.zjinnova.zlink.action.OUT_DARK_STOP", "com.zjinnova.zlink.action.OUT_LIGHT_START",
+    )
+
+    private val KNOWN = PHONE_SIGNS + Calls.ACTIONS + ZLINK_LIGHTS + listOf(
         TOPWAY,
         SONG,
         PHONE,
@@ -325,11 +331,19 @@ object Casts {
         heard.removeAll { it.startsWith("$action  ") } // a name sent every second keeps one line
         heard.addFirst("$action  ${describe(extras)}")
         while (heard.size > 10) heard.removeLast()
+        if (Lights.fromZlink(action)) return
+        if (Calls.onCast(action, extras)) return
         when (action) {
             SONG -> return onSongAnswer(extras)
             PHONE -> return onPhone(try { extras?.getString("pairName") } catch (e: Throwable) { null })
-            BT_GONE -> return phoneGone()
-            in PHONE_SIGNS -> return AutoPlay.phoneHere("the phone's contacts or calls ($action)")
+            BT_GONE -> {
+                Calls.reset()
+                return phoneGone()
+            }
+            in PHONE_SIGNS -> {
+                if (action == "com.txznet.launcher.call.action.recv") Calls.onContacts(extras)
+                return AutoPlay.phoneHere("the phone's contacts or calls ($action)")
+            }
             ADAPTER_CONNECTION -> {
                 when (intent.getIntExtra(EXTRA_ADAPTER_STATE, -1)) {
                     2 -> AutoPlay.phoneHere("Bluetooth connected")
@@ -682,6 +696,8 @@ object MusicCheck {
         val np = MediaHub.now
         out += "SONG NOW: " + (np?.let { "\"${it.title}\" – ${it.artist}   (from ${MediaHub.from})" } ?: "none")
         out += Mcu.lines()
+        out += Lights.line()
+        out += Calls.lines()
         out += "Cover lookup: ${ArtLookup.status}"
         out += "Music info access: " + when {
             MediaHub.access && MediaHub.listening -> "allowed, connected"

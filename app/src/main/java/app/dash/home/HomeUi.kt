@@ -91,6 +91,12 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
 
     private val buttons = ArrayList<Pair<GradientDrawable, ImageView>>()
     private lateinit var playBg: GradientDrawable
+    private lateinit var controlsRow: View
+    private lateinit var callButton: LinearLayout
+    private lateinit var callBg: GradientDrawable
+    private lateinit var callIcon: ImageView
+    private val callText = text(18, medium, 0.02f).apply { text = "Open call" }
+    private var inCall = false
     private lateinit var playIcon: ImageView
     private lateinit var playButton: FrameLayout
 
@@ -235,6 +241,9 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         }
         playBg.setColor(l.accent)
         playIcon.imageTintList = ColorStateList.valueOf(l.onAccent)
+        callBg.setColor(l.accent)
+        callIcon.imageTintList = ColorStateList.valueOf(l.onAccent)
+        callText.setTextColor(l.onAccent)
         driveBar.track = l.hair
         paintAlert(alertLevel)
     }
@@ -329,7 +338,25 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         }
         controls.addView(playButton, ll(u(96), u(96)).apply { leftMargin = u(16); rightMargin = u(16) })
         controls.addView(roundButton(R.drawable.ic_next, 72, 0.36f, "Next song") { skip(next = true) }, ll(u(72), u(72)))
+        controlsRow = controls
         bar.addView(controls, ll(wrap, wrap))
+        // During a call: one button to the Bluetooth app's call screen, where answering and hanging up happen.
+        callButton = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            callBg = roundRect(NIGHT_ACCENT, px(48))
+            background = callBg
+            foreground = ripple(roundRect(Palette.WHITE, px(48)))
+            setPadding(u(30), 0, u(34), 0)
+            isClickable = true
+            contentDescription = "Open the call"
+            visibility = View.GONE
+            setOnClickListener { actions.openSlot(Slot.BLUETOOTH) }
+            callIcon = ctx.tintedIcon(R.drawable.ic_phone, NIGHT_BG)
+            addView(callIcon, ll(u(26), u(26)))
+            addView(callText, ll(wrap, wrap).apply { leftMargin = u(12) })
+        }
+        bar.addView(callButton, ll(wrap, u(96)))
         bar.addView(gap(0, 1, 1f))
         // Holding Bluetooth or Phone picks its app; holding Settings opens the home-app chooser.
         val apps = listOf(
@@ -365,6 +392,10 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
     // ---- What's playing ----
 
     private fun heroTap() {
+        if (inCall) {
+            actions.openSlot(Slot.BLUETOOTH)
+            return
+        }
         if (!MediaHub.access && MediaHub.now == null) {
             actions.openMusicAccess()
             return
@@ -378,6 +409,7 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
 
     /** Next or previous song: the title nudges the way the finger went, then slides when the new name comes. */
     private fun skip(next: Boolean) {
+        if (inCall) return
         if (next) MediaHub.next() else MediaHub.previous()
         skipAt = SystemClock.uptimeMillis()
         skipNext = next
@@ -403,6 +435,28 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
 
     fun setNowPlaying(np: NowPlaying?, access: Boolean, lookedUp: Bitmap?) {
         musicAccess = access
+        val call = Calls.state
+        val wasCall = inCall
+        inCall = call != Calls.State.NONE
+        controlsRow.visibility = if (inCall) View.GONE else View.VISIBLE
+        callButton.visibility = if (inCall) View.VISIBLE else View.GONE
+        if (inCall) {
+            // A call: the caller as big as the song was, in the plain colours, the song's cover out of the way.
+            cover.visibility = View.GONE
+            if (dim) {
+                dim = false
+                title.color = shown.ink
+            }
+            headerTime.visibility = View.VISIBLE
+            val who = Calls.name ?: Calls.number ?: "Unknown number"
+            showHero(callLabel(call), who, if (Calls.name != null) Calls.number.orEmpty() else "", slide = !wasCall)
+            applyLook(lookFor(day, null), animate = root.isShown)
+            return
+        }
+        if (wasCall) {
+            shownArt = null // the cover comes back
+            heroText = ""
+        }
         val wasIdle = idle
         idle = np == null || np.title.isBlank()
         val isPlaying = np?.playing == true
@@ -440,6 +494,13 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
             showHero(nextLabel, clockText, if (!access) "Tap here to allow it" else idleSub(), slide = !wasIdle)
         }
         applyLook(lookFor(day, coverTint), animate = root.isShown)
+    }
+
+    private fun callLabel(call: Calls.State) = when (call) {
+        Calls.State.RINGING -> "INCOMING CALL"
+        Calls.State.DIALING -> "CALLING"
+        Calls.State.TALKING -> "ON A CALL · " + Calls.duration()
+        Calls.State.NONE -> ""
     }
 
     private fun idleSub() = (if (ampmText.isEmpty()) "" else "$ampmText · ") + longDate.format(now.time)
@@ -704,6 +765,10 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
     /** Called once a second. Text only changes once a minute, when the clock does. */
     fun tick(now: Calendar, use24h: Boolean) {
         this.now = now
+        if (inCall && Calls.state == Calls.State.TALKING && !flashing) {
+            labelText = callLabel(Calls.state)
+            caption.setIfChanged(labelText)
+        }
         val hour = now.get(Calendar.HOUR_OF_DAY)
         val minute = now.get(Calendar.MINUTE)
         val key = hour * 60 + minute + if (use24h) 0 else 10_000
@@ -729,15 +794,18 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         headerDate.setIfChanged(shortDate.format(now.time) + if (weatherText.isEmpty()) "" else " · $weatherText")
     }
 
-    /** Day colours while the sun is well up at the car's position, night colours otherwise (dawn and dusk included). */
+    /**
+     * Day colours while the sun is well up at the car's position and the headlights are off; night colours otherwise
+     * (dawn and dusk included, and a tunnel or a garage with the lights on).
+     */
     private fun updateSky(ms: Long, hour: Int) {
-        val isDay = Sky.scene(ms, Place.lat, Place.lon, hour) === Scenes.day
+        val isDay = Sky.scene(ms, Place.lat, Place.lon, hour) === Scenes.day && Lights.on != true
         if (isDay == day) return
         day = isDay
-        applyLook(lookFor(day, coverTint), animate = root.isShown)
+        applyLook(lookFor(day, if (inCall) null else coverTint), animate = root.isShown)
     }
 
-    /** The position moved: redo the colours now rather than at the next minute. */
+    /** The position moved or the headlights changed: redo the colours now rather than at the next minute. */
     fun placeChanged() {
         val c = Calendar.getInstance()
         updateSky(c.timeInMillis, c.get(Calendar.HOUR_OF_DAY))

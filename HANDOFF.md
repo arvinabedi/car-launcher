@@ -101,6 +101,18 @@ to other screens with `s = min(w/1024, h/600)`; checked on the emulator with `wm
   emulator with a reboot and with KEYCODE_SLEEP / KEYCODE_WAKEUP; how the real unit sleeps is not known yet.
 - **No Android Auto card** since 1.4: the user said it doesn't work and isn't needed. Open Headunit, if installed,
   is in Apps.
+- **Headlights** (2.1, `Lights.kt`): night colours whenever the unit says the lights are on, whatever the sun.
+  Two sources, listened to only: the MCU's 0x0204 (arg1 1 on, 0 off; sent on change, so lights already on at boot
+  aren't known from it) and com.tw.service's message to ZLink, `com.zjinnova.zlink.action.OUT_DARK_START` (heard on
+  the unit after dark; the day counterpart's name is guessed: any zlink …DARK_END/STOP/EXIT or …LIGHT_START). No
+  state request is written (`write(0x0204, 0xff)` was never tried anywhere). Check-screen line "Headlights:".
+- **Calls** (2.1, `Calls.kt`): from `action.bt.AIOS_{INCOMING,OUTGOING}_{RINGING,OFFHOOK,IDLE}` (in com.tw.bt's code)
+  and Unisound's `SEND_CALL_INFO`/`2`; name and number from any extra named like name / num|phone|tel, else the name
+  from the contacts the phone syncs (TXZ `call.action.recv`, `action=bluetooth.contact`, JSON list; memory only).
+  The hero shows "INCOMING CALL" / "CALLING" / "ON A CALL · 0:42" over the caller's name in the plain colours, and
+  the music buttons give way to one "Open call" button (the Bluetooth app, where answering happens: no answer
+  command is known). Ringing or calling clears itself after 2 minutes without news. None of this has been seen
+  with a real call: the check screen's "Calls:" line and "Broadcasts heard" show what the unit sends.
 - **Cover** (2.0): a 48 px thumbnail beside the label when there is one; its colour tints the screen (above).
   When the playing app sends no cover, Dash looks one up online by artist and title: Deezer first, then iTunes
   (title-only rules in `ArtLookup`, below).

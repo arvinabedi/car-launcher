@@ -96,6 +96,8 @@ class MainActivity : Activity(), HomeUi.Actions {
         MediaHub.onChange = { showMedia() }
         ArtLookup.onChange = { showMedia() }
         Weather.onChange = { ui?.setWeather(Weather.text) }
+        Calls.onChange = { showMedia() }
+        Lights.onChange = { ui?.placeChanged() }
         frame = object : FrameLayout(this) {
             override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
                 super.onSizeChanged(w, h, oldw, oldh)
