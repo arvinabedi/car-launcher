@@ -72,10 +72,17 @@ to other screens with `s = min(w/1024, h/600)`; checked on the emulator with `wm
   for next/previous, hold it for the check screen; a new song slides in the way the last swipe went (left when no
   swipe in the last 4 s). Fonts are the system's Roboto (Black for the title, nothing bundled); the check screen,
   drawer and pickers keep Barlow.
-- **Colours** (`HomeUi.lookFor`): night navy `#0F1424` with an amber play button, day bone `#ECE7DD` with an ink
-  one; day while `Sky.scene` says the sun is 8°+ up at the car's position, night otherwise (dawn and dusk too).
-  With a cover, its colour (`CoverColor`) tints everything: deep (HSV value 0.16) after dark, pale (0.92) by day,
-  the play button in its hue. Changes ease over 600 ms. Grey text is a plain per-channel mix, never
+- **Colours** (2.2, `Looks.kt`, `HomeUi.lookFor`): hold the time/date (top left) for the Colours panel. Auto, Day
+  or Night (prefs `look_mode`), a day set (Bone, White, Sand, Mist; `look_day`) and a night set (Navy, Black,
+  Graphite, Forest, Wine, Ember = red text for unlit roads; `look_night`). Tapping a set shows it at once, a day set
+  in day colours even at night; closing the panel goes back to what the time calls for. Auto: `Sky.dayness` is 1
+  with the sun 10°+ up, 0 below 6°, eased between: about 20 minutes at sunrise and sunset (Tehran, 11 Dec:
+  15:47-16:12), one small step a minute. In between the background moves while the text keeps its colour: the day
+  background darkens up to 16 % toward the night one, at the halfway point the text flips and the background goes
+  on from the night one lifted 15 % toward day, so text is never grey on grey (contrast checked for every pair,
+  ≥ 4.5:1 for grey text, Ember aside). Headlights on = night at once. The cover no longer colours anything (the
+  user, 2026-12-11: covers will never work on this unit; `CoverColor` deleted). Check-screen line "Colours:" with
+  the day share. Changes ease over 600 ms. Grey text is a plain per-channel mix, never
   `ArgbEvaluator`: since Android 8 that blends in linear light and made day text 2.2:1. The painted landscape,
   moon, shooting stars and cover glow of 1.x are gone (`SceneView`, `StreakView`, `GlowView`, `SwipeRow` deleted);
   `Sky.kt` still decides day or night and keeps the 1.9 wrong-time-zone guard (`Sky.sunTime`, the check screen's
@@ -113,7 +120,7 @@ to other screens with `s = min(w/1024, h/600)`; checked on the emulator with `wm
   the music buttons give way to one "Open call" button (the Bluetooth app, where answering happens: no answer
   command is known). Ringing or calling clears itself after 2 minutes without news. None of this has been seen
   with a real call: the check screen's "Calls:" line and "Broadcasts heard" show what the unit sends.
-- **Cover** (2.0): a 48 px thumbnail beside the label when there is one; its colour tints the screen (above).
+- **Cover** (2.0): a 48 px thumbnail beside the label when there is one (no colours from it since 2.2).
   When the playing app sends no cover, Dash looks one up online by artist and title: Deezer first, then iTunes
   (title-only rules in `ArtLookup`, below).
 - **Where the song comes from** (`MediaHub.publish`, first with a song wins, playing before paused):

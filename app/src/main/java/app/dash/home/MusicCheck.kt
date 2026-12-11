@@ -759,6 +759,7 @@ object MusicCheck {
         val dash = try { pm.getPackageInfo(ctx.packageName, 0).versionName } catch (e: Exception) { "?" }
         out += "Dash $dash"
         out += Sky.status(System.currentTimeMillis(), Place.lat, Place.lon)
+        out += Looks.line()
         val adb = try { Settings.Global.getInt(ctx.contentResolver, Settings.Global.ADB_ENABLED, 0) == 1 } catch (e: Exception) { null }
         out += "ADB: " + when (adb) { true -> "on"; false -> "off"; null -> "?" } + ",  IP: " + addresses().ifEmpty { listOf("none") }.joinToString(", ")
         val props = getprop()

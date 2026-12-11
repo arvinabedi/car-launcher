@@ -4,7 +4,6 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -32,7 +31,7 @@ import kotlin.math.roundToInt
 /**
  * The home screen, "Big type" (picked by the user, 2026-12-09): the song's title as large as it fits, the time and
  * speed small at the top, the music buttons bottom left (the driver's side) and four round app buttons bottom right.
- * The colours come from the cover when there is one, else from the time of day: deep navy after dark, bone by day.
+ * The colours follow the time of day (or stay day or night, as chosen), in the day and night sets the driver picked.
  * With nothing playing the clock takes the title's place. Tap the title for play/pause, swipe it for the next or
  * previous song, hold it for the check screen. Built in code from the 1024x600 design, scaled to the real screen.
  */
@@ -73,6 +72,7 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
     private val content = column()
     private val drive = FrameLayout(ctx)
     private val picker = FrameLayout(ctx)
+    private val lookPicker = FrameLayout(ctx)
     private val curtain = View(ctx).apply { setBackgroundColor(Palette.CURTAIN); visibility = View.GONE }
     private lateinit var header: View
     private lateinit var stage: FrameLayout
@@ -123,10 +123,11 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
     private var weatherText = ""
     private var now = Calendar.getInstance()
 
-    private var day = false
-    private var coverTint: Int? = null
+    init { Looks.load(ctx) }
+    private var dayness = if (Looks.mode == Looks.Mode.DAY) 1f else 0f // 1 day colours, 0 night, between at dusk
+    private var preview: Float? = null // while the colours panel is open: the side just tapped
     private var shownArt: Bitmap? = null
-    private var look = lookFor(false, null)
+    private var look = lookFor(dayness)
     private var shown = look
     private var lookAnim: ValueAnimator? = null
 
@@ -147,6 +148,9 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
     private var alertLevel = 0f
     private var alertAnim: ValueAnimator? = null
     private val chips = ArrayList<Pair<Int, TextView>>()
+    private val modeChips = ArrayList<Pair<Looks.Mode, TextView>>()
+    private val swatches = ArrayList<Triple<Looks.Colours, GradientDrawable, TextView>>()
+    private val modeHint = ctx.label(px(17), Palette.INK, Fonts.regular)
 
     init {
         content.setPadding(u(40), u(32), u(40), u(32))
@@ -162,6 +166,8 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         root.addView(drive, FrameLayout.LayoutParams(match, match))
         buildPicker()
         root.addView(picker, FrameLayout.LayoutParams(match, match))
+        buildLookPicker()
+        root.addView(lookPicker, FrameLayout.LayoutParams(match, match))
         buildCheck()
         root.addView(check, FrameLayout.LayoutParams(match, match))
         root.addView(curtain, FrameLayout.LayoutParams(match, match))
@@ -184,21 +190,29 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         return (ch(24) shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
     }
 
-    private fun hsv(c: Int) = FloatArray(3).also { Color.colorToHSV(c, it) }
-
-    /** Navy or bone, or the cover's colour made deep after dark and pale by day; the button takes the cover's hue. */
-    private fun lookFor(day: Boolean, tint: Int?): Look {
-        val h = tint?.let { hsv(it) }
-        return if (!day) {
-            val bg = h?.let { Color.HSVToColor(floatArrayOf(it[0], min(it[1], 0.6f), 0.16f)) } ?: NIGHT_BG
-            val accent = h?.let { Color.HSVToColor(floatArrayOf(it[0], it[1].coerceIn(0.45f, 0.72f), 1f)) } ?: NIGHT_ACCENT
-            Look(bg, NIGHT_INK, mix(NIGHT_INK, bg, 0.4f), accent, bg, (NIGHT_INK and 0x00FFFFFF) or 0x17000000, (NIGHT_INK and 0x00FFFFFF) or 0x24000000)
+    /**
+     * The chosen day set at [f] 1, the night set at 0. In between (dusk and dawn) the background moves slowly while the
+     * text keeps its colour: the day background darkens a little toward the night one, then at the halfway point the
+     * text flips and the background goes on from a slightly lifted night colour. So text is never grey on grey.
+     */
+    private fun lookFor(f: Float): Look {
+        val d = Looks.day
+        val n = Looks.night
+        return if (f >= 0.5f) {
+            val bg = mix(d.bg, n.bg, (1f - f) * 2f * 0.16f)
+            lookOf(bg, d, 0x14000000)
         } else {
-            val bg = h?.let { Color.HSVToColor(floatArrayOf(it[0], min(it[1], 0.16f), 0.92f)) } ?: DAY_BG
-            val accent = h?.let { Color.HSVToColor(floatArrayOf(it[0], it[1].coerceIn(0.4f, 0.8f), 0.32f)) } ?: DAY_INK
-            Look(bg, DAY_INK, mix(DAY_INK, bg, 0.42f), accent, bg, (DAY_INK and 0x00FFFFFF) or 0x14000000, (DAY_INK and 0x00FFFFFF) or 0x24000000)
+            val bg = mix(n.bg, d.bg, f * 2f * 0.15f)
+            lookOf(bg, n, 0x17000000)
         }
     }
+
+    private fun lookOf(bg: Int, c: Looks.Colours, buttonAlpha: Int) = Look(
+        bg, c.ink, mix(c.ink, bg, c.muted), c.accent, bg,
+        (c.ink and 0x00FFFFFF) or buttonAlpha, (c.ink and 0x00FFFFFF) or 0x24000000,
+    )
+
+    private fun showLook() = applyLook(lookFor(preview ?: dayness), animate = root.isShown)
 
     private fun blend(a: Look, b: Look, t: Float) = Look(
         mix(a.bg, b.bg, t), mix(a.ink, b.ink, t), mix(a.muted, b.muted, t), mix(a.accent, b.accent, t),
@@ -253,10 +267,16 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
     // Top: the time with the date and weather on the left, the speed on the right (tap: drive view, hold: speed alert).
     private fun buildHeader(): View {
         val bar = row().apply { gravity = Gravity.CENTER_VERTICAL }
-        val left = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL } // baseline aligned
+        val left = LinearLayout(ctx).apply { // baseline aligned
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, u(12), u(20), u(12))
+            isClickable = true
+            contentDescription = "Time and date. Hold to choose day or night colours."
+            setOnLongClickListener { showLookPicker(true); true }
+        }
         left.addView(headerTime, ll(wrap, wrap).apply { rightMargin = u(18) })
         left.addView(headerDate, ll(wrap, wrap))
-        bar.addView(left, ll(0, wrap, 1f))
+        bar.addView(LinearLayout(ctx).apply { addView(left, ll(wrap, wrap)) }, ll(0, wrap, 1f).apply { topMargin = -u(12); bottomMargin = -u(12) })
         val speedBox = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -450,7 +470,6 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
             headerTime.visibility = View.VISIBLE
             val who = Calls.name ?: Calls.number ?: "Unknown number"
             showHero(callLabel(call), who, if (Calls.name != null) Calls.number.orEmpty() else "", slide = !wasCall)
-            applyLook(lookFor(day, null), animate = root.isShown)
             return
         }
         if (wasCall) {
@@ -466,7 +485,6 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
             shownArt = bitmap
             cover.setImageBitmap(bitmap)
             cover.visibility = if (bitmap != null) View.VISIBLE else View.GONE
-            coverTint = bitmap?.let { try { CoverColor.of(it) } catch (e: Exception) { null } }
         }
 
         if (isPlaying != playing) {
@@ -493,7 +511,6 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         } else {
             showHero(nextLabel, clockText, if (!access) "Tap here to allow it" else idleSub(), slide = !wasIdle)
         }
-        applyLook(lookFor(day, coverTint), animate = root.isShown)
     }
 
     private fun callLabel(call: Calls.State) = when (call) {
@@ -572,6 +589,10 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         }
         if (picker.visibility == View.VISIBLE) {
             showPicker(false)
+            return true
+        }
+        if (lookPicker.visibility == View.VISIBLE) {
+            showLookPicker(false)
             return true
         }
         if (drive.visibility != View.VISIBLE) return false
@@ -723,6 +744,112 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         driveBar.fill = mix(shown.ink, Palette.ALERT, level)
     }
 
+    // Colours: a panel under the time. Auto, Day or Night, and which day and night colours. It stays open to compare;
+    // the screen behind shows a set as soon as it is tapped, a day set by day colours even at night, and goes back to
+    // what the time calls for when the panel closes.
+    private fun buildLookPicker() {
+        lookPicker.visibility = View.GONE
+        lookPicker.setBackgroundColor(0x33000000) // light: the colours behind are the preview
+        lookPicker.isClickable = true
+        lookPicker.setOnClickListener { showLookPicker(false) }
+        val panel = column().apply {
+            background = roundRect(Palette.PANEL, px(24), Palette.BORDER, u(1))
+            setPadding(u(24), u(20), u(24), u(22))
+            isClickable = true
+        }
+        panel.addView(ctx.label(px(12), Palette.MUTED, Fonts.semi, 0.22f).apply { text = "COLOURS" }, ll(wrap, wrap))
+        val modes = row()
+        Looks.Mode.values().forEachIndexed { i, m ->
+            val chip = ctx.label(px(16), Palette.INK, Fonts.semi, 0.08f).apply {
+                text = m.label.uppercase(Locale.ROOT)
+                gravity = Gravity.CENTER
+                isClickable = true
+                contentDescription = m.label + ". " + m.hint
+                foreground = ripple(roundRect(Palette.WHITE, px(24)))
+                setOnClickListener { chooseMode(m) }
+            }
+            modeChips.add(m to chip)
+            modes.addView(chip, ll(u(104), u(48)).apply { if (i > 0) leftMargin = u(8) })
+        }
+        panel.addView(modes, ll(wrap, wrap).apply { topMargin = u(14) })
+        panel.addView(modeHint, ll(wrap, wrap).apply { topMargin = u(12) })
+
+        for ((heading, sets) in listOf("DAY COLOURS" to Looks.DAYS, "NIGHT COLOURS" to Looks.NIGHTS)) {
+            panel.addView(ctx.label(px(12), Palette.MUTED, Fonts.semi, 0.22f).apply { text = heading }, ll(wrap, wrap).apply { topMargin = u(20) })
+            val choices = row()
+            sets.forEachIndexed { i, c ->
+                val cell = column().apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    isClickable = true
+                    contentDescription = "${c.name} " + heading.lowercase(Locale.ROOT)
+                    setOnClickListener { chooseColours(c) }
+                }
+                // The swatch is the colours themselves: the background with the button colour in the middle. The ring
+                // of the chosen one sits outside it with a gap, so it shows on light sets as well as dark ones.
+                val ring = oval(0)
+                val swatch = FrameLayout(ctx).apply {
+                    foreground = ring
+                    val disc = FrameLayout(ctx).apply {
+                        background = oval(c.bg, 0x33FFFFFF, u(1))
+                        addView(View(ctx).apply { background = oval(c.accent) }, FrameLayout.LayoutParams(u(16), u(16), Gravity.CENTER))
+                    }
+                    addView(disc, FrameLayout.LayoutParams(u(44), u(44), Gravity.CENTER))
+                }
+                cell.addView(swatch, ll(u(56), u(56)))
+                val name = ctx.label(px(13), Palette.MUTED, Fonts.medium).apply { text = c.name; gravity = Gravity.CENTER }
+                cell.addView(name, ll(wrap, wrap).apply { topMargin = u(8) })
+                swatches.add(Triple(c, ring, name))
+                choices.addView(cell, ll(u(68), wrap).apply { if (i > 0) leftMargin = u(6) })
+            }
+            panel.addView(choices, ll(wrap, wrap).apply { topMargin = u(12) })
+        }
+        lookPicker.addView(panel, FrameLayout.LayoutParams(wrap, wrap, Gravity.TOP or Gravity.START).apply { leftMargin = u(40); topMargin = u(84) })
+    }
+
+    private fun paintLookChoices() {
+        for ((m, chip) in modeChips) {
+            val on = m == Looks.mode
+            chip.background = if (on) roundRect(Palette.INK, px(24)) else roundRect(0, px(24), Palette.BORDER, u(1))
+            chip.setTextColor(if (on) Palette.DARK else Palette.INK)
+        }
+        modeHint.text = Looks.mode.hint
+        for ((c, ring, name) in swatches) {
+            val on = c === Looks.day || c === Looks.night
+            ring.setStroke(u(2), if (on) Palette.INK else 0)
+            name.setTextColor(if (on) Palette.INK else Palette.MUTED)
+        }
+    }
+
+    private fun showLookPicker(on: Boolean) {
+        lookPicker.animate().cancel()
+        if (on) {
+            paintLookChoices()
+            lookPicker.alpha = 0f
+            lookPicker.visibility = View.VISIBLE
+            lookPicker.animate().alpha(1f).setDuration(160).withLayer().start()
+        } else if (lookPicker.visibility == View.VISIBLE) {
+            lookPicker.animate().alpha(0f).setDuration(140).withLayer().withEndAction { lookPicker.visibility = View.GONE }.start()
+            if (preview != null) {
+                preview = null
+                showLook()
+            }
+        }
+    }
+
+    private fun chooseMode(m: Looks.Mode) {
+        Looks.setMode(ctx, m)
+        preview = null
+        paintLookChoices()
+        updateSky(Calendar.getInstance(), force = true)
+    }
+
+    private fun chooseColours(c: Looks.Colours) {
+        Looks.choose(ctx, c)
+        preview = if (c in Looks.DAYS) 1f else 0f
+        paintLookChoices()
+        showLook()
+    }
+
     // ---- Start-up, clock, sky, speed ----
 
     /** A dark screen until [intro] fades it, so the first frame after the screen wakes isn't the old one. */
@@ -746,9 +873,13 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
             content.alpha = 1f
             content.visibility = View.VISIBLE
         }
-        for (overlay in arrayOf(picker, check)) {
+        for (overlay in arrayOf(picker, lookPicker, check)) {
             overlay.animate().cancel()
             overlay.visibility = View.GONE
+        }
+        if (preview != null) {
+            preview = null
+            showLook()
         }
         raiseCurtain()
         curtain.animate().alpha(0f).setDuration(900).setInterpolator(DecelerateInterpolator())
@@ -786,7 +917,7 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
             title.text = heroText
             sub.setIfChanged(heroSub)
         }
-        updateSky(now.timeInMillis, hour)
+        updateSky(now)
         updateTrip(now.timeInMillis)
     }
 
@@ -795,20 +926,26 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
     }
 
     /**
-     * Day colours while the sun is well up at the car's position and the headlights are off; night colours otherwise
-     * (dawn and dusk included, and a tunnel or a garage with the lights on).
+     * Auto: day colours while the sun is well up at the car's position, night colours once it is low, and about
+     * 20 minutes of slow change between (one small step a minute). Headlights on mean night colours at once (a
+     * tunnel, a garage). Day or Night: always that.
      */
-    private fun updateSky(ms: Long, hour: Int) {
-        val isDay = Sky.scene(ms, Place.lat, Place.lon, hour) === Scenes.day && Lights.on != true
-        if (isDay == day) return
-        day = isDay
-        applyLook(lookFor(day, if (inCall) null else coverTint), animate = root.isShown)
+    private fun updateSky(c: Calendar, force: Boolean = false) {
+        val f = when (Looks.mode) {
+            Looks.Mode.DAY -> 1f
+            Looks.Mode.NIGHT -> 0f
+            Looks.Mode.AUTO -> if (Lights.on == true) 0f else
+                Sky.dayness(c.timeInMillis, Place.lat, Place.lon, c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE))
+        }
+        Looks.dayness = f
+        if (f == dayness && !force) return
+        dayness = f
+        showLook()
     }
 
     /** The position moved or the headlights changed: redo the colours now rather than at the next minute. */
     fun placeChanged() {
-        val c = Calendar.getInstance()
-        updateSky(c.timeInMillis, c.get(Calendar.HOUR_OF_DAY))
+        updateSky(Calendar.getInstance())
     }
 
     fun setSpeed(kmh: Int?) {
@@ -842,9 +979,6 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
 
     private companion object {
         val NIGHT_BG = 0xFF0F1424.toInt()
-        val NIGHT_INK = 0xFFF3F1EA.toInt()
         val NIGHT_ACCENT = 0xFFFFB547.toInt()
-        val DAY_BG = 0xFFECE7DD.toInt()
-        val DAY_INK = 0xFF121212.toInt()
     }
 }

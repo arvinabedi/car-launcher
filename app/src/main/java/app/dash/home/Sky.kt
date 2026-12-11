@@ -7,6 +7,7 @@ import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.min
 import kotlin.math.sin
 
 /**
@@ -50,6 +51,19 @@ object Sky {
             rising -> Scenes.dawn
             else -> Scenes.dusk
         }
+    }
+
+    /**
+     * How much day the colours show: 1 once the sun is 10° up, 0 below 6°, eased in between, which takes about
+     * 20 minutes at sunrise and sunset. Without a position yet, 7:50–8:10 and 16:50–17:10 stand in.
+     */
+    fun dayness(ms: Long, lat: Double?, lon: Double?, minuteOfDay: Int): Float {
+        val t = if (lat == null || lon == null) {
+            min((minuteOfDay - 470) / 20f, (1030 - minuteOfDay) / 20f)
+        } else {
+            ((sun(sunTime(ms, lon), lat, lon).first - 6.0) / 4.0).toFloat()
+        }.coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
     }
 
     /**
