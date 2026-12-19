@@ -45,6 +45,8 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         fun openHomeSettings()
         fun openMusicAccess()
         fun openAppInfo()
+        fun openAndroidAuto()
+        fun openAutoLog()
     }
 
     val scale = min(width / 1024f, height / 600f)
@@ -90,6 +92,9 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
     private val sub = text(30, regular)
 
     private val buttons = ArrayList<Pair<GradientDrawable, ImageView>>()
+    private val autoDotFill = oval(Palette.MUTED)
+    private val autoDot = View(ctx).apply { background = autoDotFill }
+    private var autoState = 0
     private lateinit var playBg: GradientDrawable
     private lateinit var controlsRow: View
     private lateinit var callButton: LinearLayout
@@ -259,6 +264,7 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         callIcon.imageTintList = ColorStateList.valueOf(l.onAccent)
         callText.setTextColor(l.onAccent)
         driveBar.track = l.hair
+        autoDotFill.setColor(if (autoState == 2) l.accent else l.muted)
         paintAlert(alertLevel)
     }
 
@@ -378,8 +384,9 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         }
         bar.addView(callButton, ll(wrap, u(96)))
         bar.addView(gap(0, 1, 1f))
-        // Holding Bluetooth or Phone picks its app; holding Settings opens the home-app chooser.
+        // Holding Bluetooth or Phone picks its app; holding Android Auto opens its log; holding Settings opens the home-app chooser.
         val apps = listOf(
+            Triple(R.drawable.ic_car, "Android Auto", Pair<() -> Unit, (() -> Unit)?>({ actions.openAndroidAuto() }, { actions.openAutoLog() })),
             Triple(R.drawable.ic_bluetooth, "Bluetooth", Pair<() -> Unit, (() -> Unit)?>({ actions.openSlot(Slot.BLUETOOTH) }, { actions.chooseFor(Slot.BLUETOOTH) })),
             Triple(R.drawable.ic_phone, "Phone", Pair<() -> Unit, (() -> Unit)?>({ actions.openSlot(Slot.PHONE) }, { actions.chooseFor(Slot.PHONE) })),
             Triple(R.drawable.ic_apps, "Apps", Pair<() -> Unit, (() -> Unit)?>({ actions.openDrawer() }, null)),
@@ -387,6 +394,11 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
         )
         apps.forEachIndexed { i, (icon, name, todo) ->
             val b = roundButton(icon, 64, 0.34f, name) { todo.first() }
+            if (icon == R.drawable.ic_car) {
+                autoDot.visibility = View.GONE
+                b.addView(autoDot, FrameLayout.LayoutParams(u(12), u(12), Gravity.TOP or Gravity.END).apply { topMargin = u(6); rightMargin = u(6) })
+                setAutoState(AutoLink.stateNumber)
+            }
             todo.second?.let { hold -> b.setOnLongClickListener { hold(); true } }
             bar.addView(b, ll(u(64), u(64)).apply { if (i > 0) leftMargin = u(10) })
         }
@@ -441,12 +453,22 @@ class HomeUi(private val ctx: Context, width: Int, height: Int, private val acti
     }
 
     /** A short word in place of the caption, then back. */
-    private fun flashLabel(message: String) {
+    private fun flashLabel(message: String, ms: Long = 2600) {
         flashing = true
         caption.removeCallbacks(restoreLabel)
         caption.text = message
-        caption.postDelayed(restoreLabel, 2600)
+        caption.postDelayed(restoreLabel, ms)
     }
+
+    /** The dot on the Android Auto button: none when off, grey while connecting, the accent colour when on. */
+    fun setAutoState(state: Int) {
+        autoState = state
+        autoDot.visibility = if (state == 0) View.GONE else View.VISIBLE
+        autoDotFill.setColor(if (state == 2) shown.accent else shown.muted)
+    }
+
+    /** A line from outside the home screen (Android Auto's state), held long enough to read while driving. */
+    fun notice(message: String) = flashLabel(message, 6000)
 
     private val restoreLabel = Runnable {
         flashing = false

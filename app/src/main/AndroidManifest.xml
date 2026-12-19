@@ -5,6 +5,17 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Android Auto over the phone's hotspot: the phone's address, and a session that keeps playing behind Dash. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <!-- The unit's microphone to Android Auto, only while the phone asks for it (voice search, replies). -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Android 6-7's own Bluetooth music announces the song only to apps holding this. -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <!-- To find the head unit's Bluetooth app and its media service, whatever it is called. -->
@@ -45,6 +56,23 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Android Auto runs in its own process, so a crash there never takes the home screen down. -->
+        <activity
+            android:name=".auto.AutoActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:process=":auto"
+            android:taskAffinity="app.dash.home.auto"
+            android:theme="@style/Theme.Dash" />
+
+        <service
+            android:name=".auto.AutoService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice|microphone|location"
+            android:process=":auto" />
 
         <service
             android:name=".MediaListener"

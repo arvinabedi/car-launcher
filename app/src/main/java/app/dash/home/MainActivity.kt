@@ -32,9 +32,11 @@ class MainActivity : Activity(), HomeUi.Actions {
     private lateinit var frame: FrameLayout
     private var ui: HomeUi? = null
     private var drawer: AppDrawer? = null
+    private var autoLog: AutoDebug? = null
     private lateinit var speed: SpeedSource
     private val handler = Handler(Looper.getMainLooper())
     private var askedLocation = false
+    private var askedMic = false
     private var resumed = false
 
     // The start-up moment plays when the unit boots, or when the screen wakes after a minute or more off
@@ -97,7 +99,12 @@ class MainActivity : Activity(), HomeUi.Actions {
         ArtLookup.onChange = { showMedia() }
         Weather.onChange = { ui?.setWeather(Weather.text) }
         Calls.onChange = { showMedia() }
-        Lights.onChange = { ui?.placeChanged() }
+        Lights.onChange = { ui?.placeChanged(); AutoLink.checkNight() }
+        AutoLog.init(this)
+        AutoLink.init(this)
+        AutoLink.onNotice = { ui?.notice(it) }
+        AutoLink.onState = { ui?.setAutoState(it) }
+        AutoLink.onSong = { showMedia() }
         frame = object : FrameLayout(this) {
             override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
                 super.onSizeChanged(w, h, oldw, oldh)
@@ -126,6 +133,7 @@ class MainActivity : Activity(), HomeUi.Actions {
 
     private fun build(w: Int, h: Int) {
         closeDrawer()
+        closeAutoLog()
         frame.removeAllViews()
         val home = HomeUi(this, w, h, this)
         ui = home
@@ -152,7 +160,9 @@ class MainActivity : Activity(), HomeUi.Actions {
     }
 
     private fun showMedia() {
-        ui?.setNowPlaying(MediaHub.now, MediaHub.access, ArtLookup.art)
+        // Android Auto's song first: it comes with the artist and the cover.
+        val auto = AutoLink.song
+        if (auto != null) ui?.setNowPlaying(auto, true, null) else ui?.setNowPlaying(MediaHub.now, MediaHub.access, ArtLookup.art)
     }
 
     override fun onResume() {
@@ -190,14 +200,16 @@ class MainActivity : Activity(), HomeUi.Actions {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        // Pressing Home on the home screen closes the app list, then the speed alert, then the drive view.
-        if (drawer != null) closeDrawer() else ui?.closeOverlay()
+        // Back from Android Auto: nothing to close.
+        if (intent.getBooleanExtra(EXTRA_QUIET, false)) return
+        // Pressing Home on the home screen closes the log or the app list, then the speed alert, then the drive view.
+        if (autoLog != null) closeAutoLog() else if (drawer != null) closeDrawer() else ui?.closeOverlay()
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         // The home screen itself never closes.
-        if (drawer != null) closeDrawer() else ui?.closeOverlay()
+        if (autoLog != null) closeAutoLog() else if (drawer != null) closeDrawer() else ui?.closeOverlay()
     }
 
     private fun hideSystemBars() {
@@ -228,6 +240,41 @@ class MainActivity : Activity(), HomeUi.Actions {
 
     override fun openSettings() {
         Apps.start(this, Intent(Settings.ACTION_SETTINGS))
+    }
+
+    override fun openAndroidAuto() {
+        // Asked once: the microphone, for "Hey Google" and voice replies through the car.
+        if (!askedMic && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            askedMic = true
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 2)
+            return
+        }
+        AutoLink.open(this)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 2) AutoLink.open(this) // with or without the microphone
+    }
+
+    private fun openWifi() {
+        if (!Apps.start(this, Intent(Settings.ACTION_WIFI_SETTINGS))) openSettings()
+    }
+
+    override fun openAutoLog() {
+        closeAutoLog()
+        val home = ui ?: return
+        val d = AutoDebug(this, home.scale, onConnect = { AutoLink.open(this) }, onWifi = { openWifi() }, onClose = { closeAutoLog() })
+        autoLog = d
+        frame.addView(d.view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+
+    private fun closeAutoLog() {
+        autoLog?.let {
+            frame.removeView(it.view)
+            it.dispose()
+        }
+        autoLog = null
     }
 
     override fun openHomeSettings() {
@@ -270,9 +317,11 @@ class MainActivity : Activity(), HomeUi.Actions {
         drawer = null
     }
 
-    private companion object {
-        const val LONG_OFF_MS = 60_000L
-        const val BOOT_WINDOW_MS = 10 * 60_000L
-        var bootIntroDone = false // once per process, so the activity coming back doesn't replay it
+    companion object {
+        /** Set when Android Auto hands the screen back: Dash comes forward without closing anything. */
+        const val EXTRA_QUIET = "quiet"
+        private const val LONG_OFF_MS = 60_000L
+        private const val BOOT_WINDOW_MS = 10 * 60_000L
+        private var bootIntroDone = false // once per process, so the activity coming back doesn't replay it
     }
 }

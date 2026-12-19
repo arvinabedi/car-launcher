@@ -1,4 +1,4 @@
-import java.util.Properties
+﻿import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -13,8 +13,8 @@ android {
         applicationId = "app.dash.home"
         minSdk = 23
         targetSdk = 35
-        versionCode = 16
-        versionName = "2.2"
+        versionCode = 18
+        versionName = "2.4"
     }
 
     // The signing key stays out of git: app/dash.jks plus keystore.properties in the project folder.
