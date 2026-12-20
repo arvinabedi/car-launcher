@@ -78,6 +78,15 @@ class AaSession(
 
     @Volatile private var ended = false
     private var socket: Socket? = null
+    /** Set before [start] for a phone on the cable (already in accessory mode); null means Wi-Fi. */
+    var usb: android.hardware.usb.UsbDevice? = null
+    private var pipe: UsbPipe? = null
+    @Volatile private var quietMs = 10_000
+    private fun setQuiet(ms: Int) {
+        quietMs = ms
+        try { socket?.soTimeout = ms } catch (e: Exception) { }
+        pipe?.quietMs = ms
+    }
     private lateinit var input: DataInputStream
     private lateinit var output: OutputStream
     private lateinit var engine: SSLEngine
@@ -141,7 +150,20 @@ class AaSession(
     // ---- The link: connect, version, TLS, then read until the end ----
 
     private fun link() {
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY)
         try {
+            val device = usb
+            if (device != null) {
+                val p = Aoa.open(ctx, device)
+                if (p == null) {
+                    AutoLog.line("auto: could not open the phone over USB")
+                    return finish("failed")
+                }
+                pipe = p
+                input = DataInputStream(p.input)
+                output = p.output
+                AutoLog.line("auto: connected over USB ${Aoa.name(device)}")
+            } else {
             val s = Socket()
             socket = s
             s.tcpNoDelay = true
@@ -163,20 +185,21 @@ class AaSession(
             output = s.getOutputStream()
             AutoLog.line("auto: connected to $ip:$PORT")
             holdWifi()
+            }
 
             phase = "version"
             versionExchange()
             phase = "tls"
             handshake()
             phase = "running"
-            s.soTimeout = 15_000
+            setQuiet(15_000)
             Thread({ sender() }, "auto-send").start()
             Thread({ videoLoop() }, "auto-video").start()
             Thread({ pinger() }, "auto-ping").start()
             readLoop()
         } catch (e: SocketTimeoutException) {
-            endNote = "we heard nothing from the phone for ${(socket?.soTimeout ?: 0) / 1000} s"
-            AutoLog.line("auto: nothing from the phone for ${socket?.soTimeout ?: 0} ms in $phase")
+            endNote = "we heard nothing from the phone for ${quietMs / 1000} s"
+            AutoLog.line("auto: nothing from the phone for $quietMs ms in $phase")
             finish(if (phase == "running") "lost" else "silent")
         } catch (e: EOFException) {
             endNote = "the phone closed the connection"
@@ -608,11 +631,12 @@ class AaSession(
     private fun lane(item: VideoItem) {
         if (!videoLane.offer(item)) {
             // Backlog full: shed, but still ack, or the phone stops sending for good.
-            if (!item.config) ack(CH_VIDEO, videoSession)
+            if (!item.config) { ack(CH_VIDEO, videoSession); askKeyFrame() }
         }
     }
 
     private fun videoLoop() {
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY)
         val start = SystemClock.elapsedRealtimeNanos()
         while (!ended) {
             val item = videoLane.poll(500, TimeUnit.MILLISECONDS) ?: continue
@@ -633,7 +657,25 @@ class AaSession(
         videoSink.close()
     }
 
+    @Volatile private var lastKeyAsk = 0L
+    @Volatile private var keyAsks = 0
+
+    /** A frame was lost, so the picture is broken: a focus cycle makes the phone send a key frame. At most every 3 s. */
+    private fun askKeyFrame() {
+        val now = SystemClock.elapsedRealtime()
+        if (!surfaceOn || now - lastKeyAsk < 3000) return
+        lastKeyAsk = now
+        keyAsks++
+        AutoLog.line("auto: frame lost, asking for a fresh key frame")
+        send(CH_VIDEO, MEDIA_VIDEO_FOCUS, proto { int(1, 2); bool(2, false) })
+        Thread({
+            Thread.sleep(400)
+            if (surfaceOn) send(CH_VIDEO, MEDIA_VIDEO_FOCUS, proto { int(1, 1); bool(2, true) })
+        }, "auto-focus").start()
+    }
+
     fun attachSurface(s: Surface) {
+        videoSink.onBroken = { askKeyFrame() }
         surfaceOn = true
         val missed = videoSink.framesIn > 0
         videoSink.setSurface(s)
@@ -915,6 +957,7 @@ class AaSession(
         }
         phase = "ended"
         try { socket?.close() } catch (e: Exception) { }
+        pipe?.close()
         for (a in audio) a?.close()
         videoLane.clear()
         videoSink.close()
@@ -937,10 +980,10 @@ class AaSession(
     fun stats(): List<String> {
         val up = (SystemClock.elapsedRealtime() - startedAt) / 1000
         val quiet = if (lastFromPhone > 0) (SystemClock.elapsedRealtime() - lastFromPhone) else -1
-        val a = audio.filterNotNull().joinToString("  ") { "${it.name} ${it.packets}" + if (it.dropped > 0) " (-${it.dropped})" else "" }
+        val a = audio.filterNotNull().joinToString("  ") { "${it.name} ${it.packets}" + (if (it.dropped > 0) " (-${it.dropped})" else "") + (if (it.starts > 1) " x${it.starts}" else "") }
         return listOf(
             "state: $phase   up ${up / 60}m ${up % 60}s   phone: $phoneName   version $version",
-            "video: in ${videoSink.framesIn}  shown ${videoSink.framesShown}  dropped ${videoSink.framesDropped}  queue ${videoLane.size}  focus ${if (surfaceOn) "on" else "off"}",
+            "video: in ${videoSink.framesIn}  shown ${videoSink.framesShown}  dropped ${videoSink.framesDropped}  refresh $keyAsks  queue ${videoLane.size}  focus ${if (surfaceOn) "on" else "off"}",
             "audio: ${a.ifEmpty { "none yet" }}",
             "pings: from phone $pingsIn, to phone $pingsOut   last heard ${quiet} ms ago   in ${bytesIn / 1024} KB",
             "mic: $micState, sent $micPackets" + (if (micSkipped > 0) " (held back $micSkipped)" else "") + "   gps: $gpsState, $gpsFixes fixes   " + if (night) "night" else "day",

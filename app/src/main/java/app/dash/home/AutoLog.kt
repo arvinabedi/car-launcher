@@ -57,10 +57,17 @@ object AutoLog {
     }
 
     /** Live numbers as "name: value" lines; the session rewrites them while it runs. */
+    private fun watchFile() = dir?.let { File(it, "auto-log-open") }
+
+    /** The log screen read the numbers in the last few seconds. */
+    fun watched(): Boolean = (watchFile()?.lastModified() ?: 0L) > System.currentTimeMillis() - 5000
+
     fun stats(lines: List<String>) {
         try { statsFile()?.writeText(lines.joinToString("\n")) } catch (e: Exception) { }
     }
 
-    fun readStats(): List<String> =
-        try { statsFile()?.takeIf { it.exists() }?.readLines() ?: emptyList() } catch (e: Exception) { emptyList() }
+    fun readStats(): List<String> {
+        try { watchFile()?.writeText("1") } catch (e: Exception) { }
+        return try { statsFile()?.takeIf { it.exists() }?.readLines() ?: emptyList() } catch (e: Exception) { emptyList() }
+    }
 }

@@ -29,6 +29,7 @@ class AutoService : Service() {
         private const val ACTION_STOP = "app.dash.home.auto.STOP"
         private const val ACTION_NIGHT = "app.dash.home.auto.NIGHT"
         private const val ACTION_KEY = "app.dash.home.auto.KEY"
+        private const val ACTION_USB = "app.dash.home.auto.USB"
         private const val EXTRA_KEY = "key"
         const val COVER_FILE = "auto-cover.jpg"
         private const val CHANNEL = "auto"
@@ -39,6 +40,13 @@ class AutoService : Service() {
 
         fun start(ctx: Context, ip: String, night: Boolean) {
             val i = Intent(ctx, AutoService::class.java).setAction(ACTION_START).putExtra(EXTRA_IP, ip).putExtra(EXTRA_NIGHT, night)
+            if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
+        }
+
+        /** A phone on the cable, already in accessory mode. */
+        fun startUsb(ctx: Context, device: android.hardware.usb.UsbDevice, night: Boolean) {
+            val i = Intent(ctx, AutoService::class.java).setAction(ACTION_USB)
+                .putExtra(android.hardware.usb.UsbManager.EXTRA_DEVICE, device).putExtra(EXTRA_NIGHT, night)
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
         }
 
@@ -60,7 +68,8 @@ class AutoService : Service() {
     private val statsTick = object : Runnable {
         override fun run() {
             session?.let { AutoLog.stats(it.stats()) }
-            main.postDelayed(this, 1000)
+            // Every second only while the log screen is open; otherwise the unit's storage is left alone.
+            main.postDelayed(this, if (AutoLog.watched()) 1000 else 15_000)
         }
     }
 
@@ -79,26 +88,39 @@ class AutoService : Service() {
             ACTION_KEY -> session?.key(intent.getIntExtra(EXTRA_KEY, 0)) ?: stopSelf()
             ACTION_START -> {
                 val ip = intent.getStringExtra(EXTRA_IP)
-                if (session == null && ip != null) begin(ip, intent.getBooleanExtra(EXTRA_NIGHT, false))
+                if (session == null && ip != null) begin(ip, null, intent.getBooleanExtra(EXTRA_NIGHT, false))
+            }
+            ACTION_USB -> {
+                @Suppress("DEPRECATION")
+                val device = intent.getParcelableExtra<android.hardware.usb.UsbDevice>(android.hardware.usb.UsbManager.EXTRA_DEVICE)
+                val old = session
+                if (device != null && old?.usb == null) {
+                    // The cable wins over a Wi-Fi try that is still going: drop that one without a word.
+                    session = null
+                    old?.stop("user")
+                    begin("usb", device, intent.getBooleanExtra(EXTRA_NIGHT, false))
+                }
             }
             else -> if (session == null) stopSelf() // restarted by the system with nothing to do
         }
         return START_NOT_STICKY
     }
 
-    private fun begin(ip: String, night: Boolean) {
+    private fun begin(ip: String, device: android.hardware.usb.UsbDevice?, night: Boolean) {
         AutoLog.line("auto: session start, phone $ip")
         tell("connecting")
+        var mine: AaSession? = null
         val s = AaSession(this, ip, night, object : AaSession.Listener {
             override fun onReady() {
                 main.post {
+                    if (session !== mine) return@post
                     tell("on")
                     AutoActivity.show(this@AutoService)
                 }
             }
 
             override fun onEnded(reason: String) {
-                main.post { ended(reason) }
+                main.post { if (session === mine) ended(reason) }
             }
 
             override fun onSong(title: String, artist: String, playing: Boolean, art: ByteArray?) {
@@ -115,7 +137,10 @@ class AutoService : Service() {
                 )
             }
         })
+        mine = s
+        s.usb = device
         session = s
+        main.removeCallbacks(statsTick)
         main.post(statsTick)
         s.start()
     }

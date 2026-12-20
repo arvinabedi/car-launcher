@@ -19,9 +19,9 @@ import java.util.concurrent.TimeUnit
 class VideoSink(private val width: Int, private val height: Int) {
     private val lock = Object()
     private var surface: Surface? = null
-    private var codec: MediaCodec? = null
+    @Volatile private var codec: MediaCodec? = null
+    private var drainer: Thread? = null
     private var config: ByteArray? = null
-    private val info = MediaCodec.BufferInfo()
 
     @Volatile var framesIn = 0L; private set
     @Volatile var framesShown = 0L; private set
@@ -40,6 +40,9 @@ class VideoSink(private val width: Int, private val height: Int) {
         open()
     }
 
+    /** Called when a frame had to be thrown away: the picture is broken until the phone sends a key frame. */
+    @Volatile var onBroken: (() -> Unit)? = null
+
     fun frame(data: ByteArray, offset: Int, length: Int, ptsUs: Long) = synchronized(lock) {
         framesIn++
         val c = codec
@@ -48,9 +51,16 @@ class VideoSink(private val width: Int, private val height: Int) {
             return@synchronized
         }
         try {
-            val index = c.dequeueInputBuffer(20_000)
+            // Wait for room instead of throwing the frame away: every later frame builds on this one.
+            var index = -1
+            var waited = 0
+            while (index < 0 && waited < 50) {
+                index = c.dequeueInputBuffer(10_000)
+                waited++
+            }
             if (index < 0) {
                 framesDropped++
+                onBroken?.invoke()
             } else {
                 val buf = c.getInputBuffer(index)!!
                 buf.clear()
@@ -58,28 +68,33 @@ class VideoSink(private val width: Int, private val height: Int) {
                     // Larger than the decoder takes: give the buffer back empty and drop the frame.
                     c.queueInputBuffer(index, 0, 0, ptsUs, 0)
                     framesDropped++
+                    onBroken?.invoke()
                 } else {
                     buf.put(data, offset, length)
                     c.queueInputBuffer(index, 0, length, ptsUs, 0)
                 }
             }
-            drain(c)
         } catch (e: Exception) {
             AutoLog.error("video decoder", e)
             release()
+            onBroken?.invoke()
         }
     }
 
-    private fun drain(c: MediaCodec) {
-        while (true) {
-            val out = c.dequeueOutputBuffer(info, 0)
-            if (out >= 0) {
-                c.releaseOutputBuffer(out, true)
-                framesShown++
-            } else if (out == MediaCodec.INFO_TRY_AGAIN_LATER) {
+    /** Shows each picture the moment the decoder has it, on its own thread, so nothing waits for the next frame. */
+    private fun drainLoop(c: MediaCodec) {
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY)
+        val info = MediaCodec.BufferInfo()
+        while (codec === c) {
+            try {
+                val out = c.dequeueOutputBuffer(info, 20_000)
+                if (out >= 0) {
+                    c.releaseOutputBuffer(out, true)
+                    framesShown++
+                }
+            } catch (e: Exception) {
                 return
             }
-            // Format or buffer changes: keep draining.
         }
     }
 
@@ -99,6 +114,7 @@ class VideoSink(private val width: Int, private val height: Int) {
                 c.queueInputBuffer(index, 0, csd.size, 0, MediaCodec.BUFFER_FLAG_CODEC_CONFIG)
             }
             codec = c
+            drainer = Thread({ drainLoop(c) }, "auto-video-out").apply { start() }
             AutoLog.line("video: decoder ${c.name} started ${width}x$height")
         } catch (e: Exception) {
             AutoLog.error("video: decoder start", e)
@@ -109,6 +125,8 @@ class VideoSink(private val width: Int, private val height: Int) {
     private fun release() {
         val c = codec ?: return
         codec = null
+        try { drainer?.join(300) } catch (e: Exception) { }
+        drainer = null
         try { c.stop() } catch (e: Exception) { }
         try { c.release() } catch (e: Exception) { }
     }
@@ -119,24 +137,55 @@ class VideoSink(private val width: Int, private val height: Int) {
     }
 }
 
-/** One audio stream (music, directions or system sounds) into its own AudioTrack, written on its own thread. */
+/**
+ * One audio stream (music, directions or system sounds) into its own AudioTrack, written on its own thread.
+ * Sound starts only once a little is buffered, so a late packet does not crackle, and what waits is kept short:
+ * when the phone runs ahead the oldest sound is skipped, so it never plays seconds behind the picture.
+ */
 class AudioSink(val name: String, private val rate: Int, private val channels: Int, private val usage: Int) {
-    private val queue = LinkedBlockingQueue<ByteArray>(64)
+    private val queue = LinkedBlockingQueue<ByteArray>()
+    private val waiting = java.util.concurrent.atomic.AtomicInteger(0) // bytes in the queue
+    private val bytesPerMs = rate * channels * 2 / 1000
     @Volatile private var running = true
     private var track: AudioTrack? = null
+    private var playing = false
+    private var buffered = 0
     @Volatile var packets = 0L; private set
     @Volatile var dropped = 0L; private set
+    @Volatile var starts = 0L; private set
 
     private val writer = Thread({
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
+        var idle = 0
         while (running) {
-            val pcm = try { queue.poll(500, TimeUnit.MILLISECONDS) } catch (e: InterruptedException) { null } ?: continue
+            val pcm = try { queue.poll(60, TimeUnit.MILLISECONDS) } catch (e: InterruptedException) { null }
             try {
+                if (pcm == null) {
+                    idle++
+                    val t = track ?: continue
+                    if (!playing && buffered > 0) {
+                        // A short sound that never filled the start buffer: play it now.
+                        t.play(); playing = true; starts++
+                    } else if (playing && idle >= 8) {
+                        // Ran dry for half a second: buffer a little again before the next sound.
+                        t.pause(); playing = false; buffered = 0
+                    }
+                    continue
+                }
+                idle = 0
+                waiting.addAndGet(-pcm.size)
                 val t = track ?: open().also { track = it }
                 t.write(pcm, 0, pcm.size)
+                if (!playing) {
+                    buffered += pcm.size
+                    if (buffered >= START_MS * bytesPerMs) { t.play(); playing = true; starts++ }
+                }
             } catch (e: Exception) {
                 AutoLog.error("audio $name", e)
                 track?.release()
                 track = null
+                playing = false
+                buffered = 0
             }
         }
         track?.let { try { it.stop() } catch (e: Exception) { }; it.release() }
@@ -153,27 +202,41 @@ class AudioSink(val name: String, private val rate: Int, private val channels: I
                 if (usage == AudioAttributes.USAGE_MEDIA) AudioAttributes.CONTENT_TYPE_MUSIC else AudioAttributes.CONTENT_TYPE_SPEECH
             ).build(),
             AudioFormat.Builder().setSampleRate(rate).setChannelMask(mask).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build(),
-            maxOf(min * 2, rate * channels * 2 / 5), // at least 200 ms
+            maxOf(min * 2, BUFFER_MS * bytesPerMs),
             AudioTrack.MODE_STREAM,
             AudioManager.AUDIO_SESSION_ID_GENERATE
         )
-        t.play()
+        playing = false
+        buffered = 0
         AutoLog.line("audio: $name track ${rate}Hz ${channels}ch")
         return t
     }
 
     fun write(data: ByteArray, offset: Int, length: Int) {
         packets++
-        if (!queue.offer(data.copyOfRange(offset, offset + length))) dropped++
+        queue.offer(data.copyOfRange(offset, offset + length))
+        if (waiting.addAndGet(length) > BEHIND_MS * bytesPerMs) {
+            // The phone ran ahead of the speaker: skip the oldest sound down to a short wait.
+            while (waiting.get() > CATCH_UP_MS * bytesPerMs) {
+                val old = queue.poll() ?: break
+                waiting.addAndGet(-old.size)
+                dropped++
+            }
+        }
     }
 
-    /** The phone stopped this stream: play out what is queued, then go quiet. */
-    fun flush() {
-        queue.clear()
-    }
+    /** The phone stopped this stream: what is queued still plays out. */
+    fun flush() {}
 
     fun close() {
         running = false
         writer.interrupt()
+    }
+
+    private companion object {
+        const val BUFFER_MS = 300   // the track's own buffer
+        const val START_MS = 100    // buffered before sound starts
+        const val BEHIND_MS = 400   // more than this waiting means the sound is late
+        const val CATCH_UP_MS = 120 // what is kept after skipping
     }
 }

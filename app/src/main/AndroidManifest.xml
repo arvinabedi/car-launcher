@@ -15,6 +15,7 @@
     <!-- The unit's microphone to Android Auto, only while the phone asks for it (voice search, replies). -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Android 6-7's own Bluetooth music announces the song only to apps holding this. -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
@@ -67,6 +68,22 @@
             android:process=":auto"
             android:taskAffinity="app.dash.home.auto"
             android:theme="@style/Theme.Dash" />
+
+        <!-- Started unseen when a phone is plugged in: Android Auto over the cable. -->
+        <activity
+            android:name=".UsbAttachActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                android:resource="@xml/usb_devices" />
+        </activity>
 
         <service
             android:name=".auto.AutoService"

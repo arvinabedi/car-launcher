@@ -103,7 +103,7 @@ class MainActivity : Activity(), HomeUi.Actions {
         AutoLog.init(this)
         AutoLink.init(this)
         AutoLink.onNotice = { ui?.notice(it) }
-        AutoLink.onState = { ui?.setAutoState(it) }
+        AutoLink.onState = { ui?.setAutoState(it); showMedia() }
         AutoLink.onSong = { showMedia() }
         frame = object : FrameLayout(this) {
             override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -161,8 +161,8 @@ class MainActivity : Activity(), HomeUi.Actions {
 
     private fun showMedia() {
         // Android Auto's song first: it comes with the artist and the cover.
-        val auto = AutoLink.song
-        if (auto != null) ui?.setNowPlaying(auto, true, null) else ui?.setNowPlaying(MediaHub.now, MediaHub.access, ArtLookup.art)
+        // While it is connected it is the only music path: the Bluetooth title never shows through.
+        if (AutoLink.isOn) ui?.setNowPlaying(AutoLink.song, true, null) else ui?.setNowPlaying(MediaHub.now, MediaHub.access, ArtLookup.art)
     }
 
     override fun onResume() {
@@ -174,6 +174,7 @@ class MainActivity : Activity(), HomeUi.Actions {
         handler.post(ticker)
         MediaHub.refresh(this)
         Casts.setFront(true)
+        AutoLink.dashResumed(this)
         showMedia()
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
             speed.lastKnown()?.let { if (Place.update(this, it)) ui?.placeChanged() }

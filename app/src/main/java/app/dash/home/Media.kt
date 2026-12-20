@@ -330,7 +330,7 @@ object MediaHub {
     }
 
     /** Where the song shown comes from, in a word for the home screen: "Bluetooth", or the playing app's name. */
-    fun sourceName(context: Context): String = if (AutoLink.song != null) "Android Auto" else when (via) {
+    fun sourceName(context: Context): String = if (AutoLink.isOn) "Android Auto" else when (via) {
         Via.CAST -> "Bluetooth"
         Via.NOTE -> note?.pkg?.let { appLabel(context, it) } ?: "Phone"
         Via.SESSION -> active?.packageName?.let { appLabel(context, it) } ?: "Music"
@@ -385,7 +385,7 @@ object MediaHub {
     }
 
     fun playPause() {
-        if (AutoLink.song != null) return AutoLink.key(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+        if (AutoLink.isOn) return AutoLink.key(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
         if (viaMcu()) {
             Mcu.control(Mcu.PLAY_PAUSE)
             return
@@ -410,12 +410,12 @@ object MediaHub {
     }
 
     fun next() {
-        if (AutoLink.song != null) return AutoLink.key(KeyEvent.KEYCODE_MEDIA_NEXT)
+        if (AutoLink.isOn) return AutoLink.key(KeyEvent.KEYCODE_MEDIA_NEXT)
         if (viaMcu()) Mcu.control(Mcu.NEXT) else sessionControls()?.skipToNext() ?: mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
     }
 
     fun previous() {
-        if (AutoLink.song != null) return AutoLink.key(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+        if (AutoLink.isOn) return AutoLink.key(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
         if (viaMcu()) Mcu.control(Mcu.PREVIOUS) else sessionControls()?.skipToPrevious() ?: mediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
     }
 

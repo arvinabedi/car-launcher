@@ -56,6 +56,10 @@ object AutoPlay {
     private val press = Runnable {
         if (armedUntil == 0L) return@Runnable
         armedUntil = 0L
+        if (AutoLink.isOn) {
+            note("Android Auto is on, nothing pressed")
+            return@Runnable
+        }
         if (Casts.musicActive()) {
             note("already playing, nothing pressed")
         } else if (Mcu.ok) {

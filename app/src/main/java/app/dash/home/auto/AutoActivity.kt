@@ -28,6 +28,7 @@ import kotlin.math.roundToInt
 class AutoActivity : Activity(), SurfaceHolder.Callback {
 
     companion object {
+        const val RETURN_FLAG = "auto-return"
         @Volatile private var current: AutoActivity? = null
 
         fun show(ctx: Context) {
@@ -118,13 +119,27 @@ class AutoActivity : Activity(), SurfaceHolder.Callback {
         frame.post(watch)
     }
 
+    private var userLeft = false
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        userLeft = true
+    }
+
     override fun onStop() {
         super.onStop()
         frame.removeCallbacks(watch)
+        if (!userLeft && !isFinishing && AutoService.session != null) {
+            // Covered by something the driver did not start (the reverse camera, a call): Dash returns here after it.
+            try { java.io.File(filesDir, RETURN_FLAG).writeText("1") } catch (e: Exception) { }
+            app.dash.home.AutoLog.line("auto: picture covered by something else")
+        }
     }
 
     override fun onResume() {
         super.onResume()
+        userLeft = false
+        java.io.File(filesDir, RETURN_FLAG).delete()
         hideBars()
     }
 

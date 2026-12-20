@@ -7,6 +7,7 @@ import android.content.IntentFilter
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import app.dash.home.auto.Aoa
 import app.dash.home.auto.AutoActivity
 import app.dash.home.auto.AutoService
 
@@ -38,6 +39,94 @@ object AutoLink {
     var onSong: (() -> Unit)? = null
 
     val stateNumber get() = state.ordinal
+    /** A session is up: Android Auto is then the one music path (title, buttons), not the Bluetooth link. */
+    val isOn get() = state == State.ON
+
+    // ---- The cable ----
+
+    private const val ACTION_USB_PERMISSION = "app.dash.home.USB_PERMISSION"
+    private var usbMode = false
+    private var lastUsb = ""
+    private var lastUsbAt = 0L
+    private var askedUsb: android.hardware.usb.UsbDevice? = null
+
+    private val usbGiveUp = Runnable {
+        if (state == State.CONNECTING && usbMode) {
+            usbMode = false
+            setState(State.IDLE)
+            notice("PHONE DID NOT SWITCH · UNLOCK IT AND PLUG IT IN AGAIN")
+        }
+    }
+
+    /** A USB device was plugged in (or found at a tap). Phones are switched to Android Auto; the rest is left alone. */
+    fun usbAttached(device: android.hardware.usb.UsbDevice) {
+        val accessory = Aoa.isAccessory(device)
+        AutoLog.line("dash: usb ${Aoa.name(device)}" + if (accessory) " (Android Auto mode)" else "")
+        if (!accessory && !Aoa.isPhone(device)) return
+        if (state == State.ON) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        val key = device.deviceName + accessory
+        if (key == lastUsb && now - lastUsbAt < 3000) return // told twice: by Android and by our own listener
+        lastUsb = key
+        lastUsbAt = now
+        val um = app.getSystemService(Context.USB_SERVICE) as android.hardware.usb.UsbManager
+        if (!um.hasPermission(device)) {
+            askedUsb = device
+            val flags = if (Build.VERSION.SDK_INT >= 31) android.app.PendingIntent.FLAG_MUTABLE else 0
+            um.requestPermission(device, android.app.PendingIntent.getBroadcast(app, 0, Intent(ACTION_USB_PERMISSION).setPackage(app.packageName), flags))
+            return
+        }
+        startUsb(device)
+    }
+
+    private fun startUsb(device: android.hardware.usb.UsbDevice) {
+        handler.removeCallbacks(retry)
+        handler.removeCallbacks(usbGiveUp)
+        waitUntil = 0L
+        usbMode = true
+        wasOn = false
+        setState(State.CONNECTING)
+        if (Aoa.isAccessory(device)) {
+            notice("CONNECTING TO ANDROID AUTO")
+            sentNight = isNight()
+            AutoService.startUsb(app, device, night = sentNight == true)
+            handler.removeCallbacks(nightTick)
+            handler.postDelayed(nightTick, 30_000L)
+        } else {
+            notice("SWITCHING THE PHONE TO ANDROID AUTO")
+            handler.postDelayed(usbGiveUp, 12_000L)
+            Thread({
+                val problem = try { Aoa.switch(app, device) } catch (e: Exception) { e.toString() }
+                AutoLog.line("dash: usb switch " + (problem ?: "accepted, waiting for the phone to come back"))
+            }, "dash-usb").start()
+        }
+    }
+
+    /** Looks for a phone already on the cable. True when one was found and is being connected. */
+    private fun scanUsb(): Boolean {
+        val um = app.getSystemService(Context.USB_SERVICE) as? android.hardware.usb.UsbManager ?: return false
+        val list = try { um.deviceList.values.toList() } catch (e: Exception) { emptyList() }
+        val d = list.firstOrNull { Aoa.isAccessory(it) } ?: list.firstOrNull { Aoa.isPhone(it) } ?: return false
+        lastUsb = ""
+        usbAttached(d)
+        return true
+    }
+
+    private val usbReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            @Suppress("DEPRECATION")
+            val device = intent.getParcelableExtra<android.hardware.usb.UsbDevice>(android.hardware.usb.UsbManager.EXTRA_DEVICE)
+            when (intent.action) {
+                android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED -> if (device != null) usbAttached(device)
+                ACTION_USB_PERMISSION -> {
+                    val d = device ?: askedUsb ?: return
+                    askedUsb = null
+                    val um = app.getSystemService(Context.USB_SERVICE) as android.hardware.usb.UsbManager
+                    if (um.hasPermission(d)) startUsb(d) else AutoLog.line("dash: usb permission not given")
+                }
+            }
+        }
+    }
 
     /** What Android Auto is playing, with the artist and cover the Bluetooth link never gives; null with no session. */
     var song: NowPlaying? = null
@@ -90,6 +179,11 @@ object AutoLink {
         val filter = IntentFilter(ACTION_STATE)
         if (Build.VERSION.SDK_INT >= 33) app.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
         else app.registerReceiver(receiver, filter)
+        val usbFilter = IntentFilter(android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED).apply { addAction(ACTION_USB_PERMISSION) }
+        if (Build.VERSION.SDK_INT >= 33) app.registerReceiver(usbReceiver, usbFilter, Context.RECEIVER_EXPORTED)
+        else app.registerReceiver(usbReceiver, usbFilter)
+        // A phone that was plugged in before Dash started.
+        handler.postDelayed({ if (state == State.IDLE) scanUsb() }, 5000L)
         PhoneWifi.watch(app) {
             handler.post {
                 AutoLog.line("dash: joined wi-fi ${PhoneWifi.ssid(app) ?: "(name hidden)"}")
@@ -106,13 +200,38 @@ object AutoLink {
             State.CONNECTING -> notice("CONNECTING TO ANDROID AUTO")
             State.IDLE -> {
                 dropRetries = 0
-                waitUntil = 0L
-                if (!connect()) notice("JOIN YOUR PHONE'S HOTSPOT FIRST")
+                // The cable first; else the phone's hotspot.
+                if (scanUsb()) return
+                startWaiting()
+                if (!connect()) notice("PLUG THE PHONE IN OR JOIN ITS HOTSPOT")
             }
         }
     }
 
-    private fun connect(): Boolean {
+    private var waitFrom = 0L
+    private var toldWaiting = false
+
+    /** From now, keep knocking until the phone's server answers: starting it is then the only step. */
+    private fun startWaiting() {
+        waitFrom = System.currentTimeMillis()
+        waitUntil = waitFrom + WAIT_FOR_SERVER_MS
+        toldWaiting = false
+    }
+
+    private fun knockDelay() = if (System.currentTimeMillis() - waitFrom < QUICK_KNOCKS_MS) KNOCK_MS else SLOW_KNOCK_MS
+
+    /** Dash came to the front. If the picture was covered by something the driver did not start, go back to it. */
+    fun dashResumed(ctx: Context) {
+        if (!::app.isInitialized) return
+        val flag = java.io.File(app.filesDir, AutoActivity.RETURN_FLAG)
+        if (!flag.exists()) return
+        flag.delete()
+        if (state != State.ON) return
+        AutoLog.line("dash: back to Android Auto after the interruption")
+        AutoActivity.show(ctx)
+    }
+
+    private fun connect(quiet: Boolean = false): Boolean {
         val ip = PhoneWifi.phoneIp(app)
         if (ip == null) {
             AutoLog.line("dash: no wi-fi, nothing to connect to")
@@ -121,7 +240,8 @@ object AutoLink {
         AutoLog.line("dash: connect to $ip:5277")
         setState(State.CONNECTING)
         wasOn = false
-        notice("CONNECTING TO ANDROID AUTO")
+        usbMode = false
+        if (!quiet) notice("CONNECTING TO ANDROID AUTO")
         sentNight = isNight()
         AutoService.start(app, ip, night = sentNight == true)
         handler.removeCallbacks(nightTick)
@@ -138,11 +258,11 @@ object AutoLink {
         if (ssid != null && ssid !in known) return@Runnable
         AutoLog.line("dash: known hotspot, connecting by itself")
         dropRetries = 0
-        waitUntil = System.currentTimeMillis() + WAIT_FOR_SERVER_MS
+        startWaiting()
         connect()
     }
 
-    private val retry = Runnable { if (state == State.IDLE) connect() }
+    private val retry = Runnable { if (state == State.IDLE) connect(quiet = toldWaiting) }
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -179,20 +299,29 @@ object AutoLink {
             onSong?.invoke()
         }
         wasOn = false
+        java.io.File(app.filesDir, AutoActivity.RETURN_FLAG).delete()
+        handler.removeCallbacks(retry)
         if (had) bringDashBack()
+        handler.removeCallbacks(usbGiveUp)
+        if (usbMode) {
+            // The cable: nothing to knock on. Plugging in again starts it again.
+            usbMode = false
+            if (reason != "user") notice(if (had) "ANDROID AUTO ENDED" else "ANDROID AUTO COULDN'T START · UNLOCK THE PHONE AND PLUG IT IN AGAIN")
+            return
+        }
         when {
-            reason == "user" -> Unit
+            reason == "user" -> waitUntil = 0L
             had && reason == "lost" && dropRetries < DROP_DELAYS.size -> {
                 notice("ANDROID AUTO DROPPED · RECONNECTING")
                 // If the phone's server went down with it, keep knocking until it is started again.
-                waitUntil = System.currentTimeMillis() + WAIT_FOR_SERVER_MS
+                startWaiting()
                 handler.postDelayed(retry, DROP_DELAYS[dropRetries++])
             }
-            reason == "silent" -> notice("PHONE NOT ANSWERING · TURN ITS HEAD UNIT SERVER OFF AND ON")
-            reason == "refused" -> {
-                notice("START THE HEAD UNIT SERVER ON YOUR PHONE")
-                // Started from the car joining the hotspot: keep knocking until the server is started, for a while.
-                if (System.currentTimeMillis() < waitUntil) handler.postDelayed(retry, KNOCK_MS)
+            reason == "silent" || reason == "refused" -> {
+                // Say it once, then keep knocking quietly until the server answers.
+                if (!toldWaiting) notice(if (reason == "silent") "PHONE NOT ANSWERING · TURN ITS HEAD UNIT SERVER OFF AND ON" else "START THE HEAD UNIT SERVER ON YOUR PHONE")
+                toldWaiting = true
+                if (System.currentTimeMillis() < waitUntil) handler.postDelayed(retry, knockDelay())
             }
             had -> notice("ANDROID AUTO ENDED")
             else -> notice("ANDROID AUTO COULDN'T START")
@@ -214,7 +343,9 @@ object AutoLink {
 
     private const val KEY_NETWORKS = "auto_networks"
     private const val JOIN_DELAY_MS = 4000L
-    private const val KNOCK_MS = 15_000L
-    private const val WAIT_FOR_SERVER_MS = 3 * 60_000L
+    private const val KNOCK_MS = 8_000L
+    private const val SLOW_KNOCK_MS = 20_000L
+    private const val QUICK_KNOCKS_MS = 3 * 60_000L
+    private const val WAIT_FOR_SERVER_MS = 45 * 60_000L
     private val DROP_DELAYS = longArrayOf(2000L, 6000L, 15_000L)
 }
