@@ -121,6 +121,9 @@ class AaSession(
     @Volatile private var gpsFixes = 0L
     @Volatile private var gpsState = "not asked"
     @Volatile private var endNote = ""
+    /** The phone answered and the session ran: its end is a real drop, not a knock that got no answer. */
+    @Volatile var ran = false
+        private set
     private var micSeq = 0
     @Volatile private var mic: Mic? = null
     private var gps: LocationListener? = null
@@ -192,6 +195,7 @@ class AaSession(
             phase = "tls"
             handshake()
             phase = "running"
+            ran = true
             setQuiet(15_000)
             Thread({ sender() }, "auto-send").start()
             Thread({ videoLoop() }, "auto-video").start()
@@ -975,6 +979,20 @@ class AaSession(
         } catch (e: Exception) {
             AutoLog.error("auto: wifi lock", e)
         }
+    }
+
+    /** One line about how a running session ended, kept on the log screen until the next one. */
+    fun dropLine(reason: String, at: String): String {
+        val up = (SystemClock.elapsedRealtime() - startedAt) / 1000
+        val quiet = if (lastFromPhone > 0) (SystemClock.elapsedRealtime() - lastFromPhone) else -1
+        var signal = "?"
+        try {
+            @Suppress("DEPRECATION")
+            val info = (ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager).connectionInfo
+            signal = if (info == null || info.networkId == -1) "off the hotspot" else "${info.rssi} dBm"
+        } catch (e: Exception) { }
+        return "LAST DROP $at ($reason) after ${up / 60}m ${up % 60}s: ${endNote.ifEmpty { "no note" }}, last heard $quiet ms before, " +
+            "wifi $signal, pings $pingsIn/$pingsOut, video ${videoSink.framesIn}, ${if (usb != null) "usb" else "wifi"}"
     }
 
     fun stats(): List<String> {

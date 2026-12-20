@@ -148,6 +148,7 @@ class AutoService : Service() {
     private fun ended(reason: String) {
         AutoLog.line("auto: session ended ($reason)")
         session?.let {
+            if (it.ran) AutoLog.drop(it.dropLine(reason, java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())))
             AutoLog.stats(it.stats() + "ended: $reason at ${java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())}")
         }
         session = null

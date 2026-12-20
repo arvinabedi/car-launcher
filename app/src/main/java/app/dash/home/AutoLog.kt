@@ -66,8 +66,18 @@ object AutoLog {
         try { statsFile()?.writeText(lines.joinToString("\n")) } catch (e: Exception) { }
     }
 
+    private fun dropFile() = dir?.let { File(it, "auto-last-drop.txt") }
+
+    /** How the last session that really ran ended; later knocks that get no answer do not replace it. */
+    fun drop(line: String) {
+        line(line)
+        try { dropFile()?.writeText(line) } catch (e: Exception) { }
+    }
+
     fun readStats(): List<String> {
         try { watchFile()?.writeText("1") } catch (e: Exception) { }
-        return try { statsFile()?.takeIf { it.exists() }?.readLines() ?: emptyList() } catch (e: Exception) { emptyList() }
+        val live = try { statsFile()?.takeIf { it.exists() }?.readLines() ?: emptyList() } catch (e: Exception) { emptyList() }
+        val drop = try { dropFile()?.takeIf { it.exists() }?.readLines() ?: emptyList() } catch (e: Exception) { emptyList() }
+        return live + drop
     }
 }
